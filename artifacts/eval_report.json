@@ -1,0 +1,32 @@
+{
+  "passed": true,
+  "failures": [],
+  "thresholds": {
+    "minADE_6_max": 1.25,
+    "minFDE_6_max": 2.6,
+    "miss_rate_2m_max": 0.35,
+    "mota_min": 0.7,
+    "collision_rate_max": 0.0
+  },
+  "metrics": {
+    "forecasting": {
+      "minADE_6": 0.4918,
+      "minFDE_6": 1.2478,
+      "miss_rate_2m": 0.19,
+      "brier_minFDE": 1.8366,
+      "batch_eval_ms_per_agent": 0.0868
+    },
+    "tracking": {
+      "mota": 0.7391,
+      "recall": 0.7466,
+      "id_switches": 0,
+      "total_gt_objects": 663
+    },
+    "safety": {
+      "scenarios_evaluated": 5,
+      "safe_plans": 5,
+      "collision_rate": 0.0,
+      "avg_min_clearance_m": 10.358
+    }
+  }
+}

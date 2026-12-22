@@ -152,7 +152,7 @@ def _build_scene(
                 }
             )
             gt_local.append(rel)
-            n_pts = 48 if ag.agent_class == AgentClass.VEHICLE else (24 if ag.agent_class == AgentClass.CYCLIST else 18)
+            n_pts = 95 if ag.agent_class == AgentClass.VEHICLE else (45 if ag.agent_class == AgentClass.CYCLIST else 32)
             agent_clouds.append(_sample_box_lidar(rel, rng, n_pts=n_pts))
 
         cloud = np.vstack([ground_env, *agent_clouds]) if agent_clouds else ground_env

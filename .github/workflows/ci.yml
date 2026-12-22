@@ -1,0 +1,43 @@
+name: Wayframe CI & Eval Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python-eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies (CPU PyTorch + ONNX Runtime)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            torch numpy scipy onnx onnxruntime fastapi uvicorn mangum pydantic boto3 pytest httpx ruff
+          pip install -e . --no-deps
+      - name: Lint with ruff
+        run: ruff check wayframe tests
+      - name: Run unit and integration tests
+        run: pytest
+      - name: Run Waymo-metric CI Evaluation Gate
+        run: python -m wayframe.evals.gate
+
+  web-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install & build 3D WebGL Studio
+        if: hashFiles('web/package.json') != ''
+        run: |
+          npm ci
+          npm run build
