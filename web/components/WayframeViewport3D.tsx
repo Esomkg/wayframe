@@ -344,7 +344,7 @@ function ForecastRibbonsLayer({
         const baseColor = isCf ? "#ff3b30" : CLASS_COLORS[fc.agent_class] || "#d97757";
         return (
           <group key={`fc-${fc.track_id}`}>
-            {fc.modes.slice(0, 4).map((mode, mIdx) => {
+            {fc.modes.slice(0, 6).map((mode, mIdx) => {
               if (mode.waypoints.length < 2) return null;
               const pts = mode.waypoints.map(([x, y]) => avToThree(x, y, 0.14 + mIdx * 0.02));
               const opacity = Math.max(0.18, Math.min(0.95, mode.probability * 1.6));

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
   Activity,
@@ -49,14 +49,18 @@ const OBSTACLE_PRESETS: { kind: ObstacleKind; label: string; desc: string }[] = 
   { kind: "construction_cone", label: "Barrier", desc: "Static work-zone cone / Jersey block" },
 ];
 
+const MAX_OBSTACLES = 12;
+
 export default function WayframeStudioPage() {
   const [scenes, setScenes] = useState<SceneMetadata[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string>("sf-market-intersection");
   const [sceneDetail, setSceneDetail] = useState<SceneDetail | null>(null);
-  const [frameIdx, setFrameIdx] = useState<number>(12);
+  const [frameIdx, setFrameIdx] = useState<number>(10);
   const [frame, setFrame] = useState<FrameBundle | null>(null);
   const [evals, setEvals] = useState<EvalReports | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
+  const frameCacheRef = useRef<Map<string, FrameBundle>>(new Map());
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("chase");
@@ -98,13 +102,21 @@ export default function WayframeStudioPage() {
       .catch((err) => setError(String(err)));
   }, [selectedSceneId]);
 
-  // Load frame + run counterfactual if obstacles exist
+  // Load frame + run counterfactual if obstacles exist (sequence-guarded against races)
   const loadFrame = useCallback(
     async (sid: string, fidx: number, activeObstacles: CounterfactualObstacle[]) => {
+      const seq = ++requestSeqRef.current;
+      const cacheKey = `${sid}:${fidx}`;
       try {
-        const base = await fetchSceneFrame(sid, fidx);
+        let base = frameCacheRef.current.get(cacheKey);
+        if (!base) {
+          base = await fetchSceneFrame(sid, fidx);
+          frameCacheRef.current.set(cacheKey, base);
+        }
+        if (seq !== requestSeqRef.current) return;
         if (activeObstacles.length > 0) {
           const cf = await postCounterfactual(sid, fidx, activeObstacles);
+          if (seq !== requestSeqRef.current) return;
           setFrame({
             ...base,
             tracked_boxes: cf.tracked_boxes,
@@ -119,6 +131,7 @@ export default function WayframeStudioPage() {
         }
         setError(null);
       } catch (err) {
+        if (seq !== requestSeqRef.current) return;
         setError(String(err));
       }
     },
@@ -135,7 +148,7 @@ export default function WayframeStudioPage() {
     if (!isPlaying || !sceneDetail) return;
     const id = setInterval(() => {
       setFrameIdx((prev) => (prev + 1) % sceneDetail.num_frames);
-    }, 220);
+    }, 100);
     return () => clearInterval(id);
   }, [isPlaying, sceneDetail]);
 
@@ -148,7 +161,7 @@ export default function WayframeStudioPage() {
         x,
         y,
       };
-      setObstacles((prev) => [...prev, next]);
+      setObstacles((prev) => (prev.length >= MAX_OBSTACLES ? prev : [...prev, next]));
       setDropModeActive(false);
       setIsReplanning(false);
     },
@@ -366,7 +379,7 @@ export default function WayframeStudioPage() {
                   onClick={() => setObstacles([])}
                   className="flex items-center gap-1 font-mono text-[10px] text-coral hover:underline"
                 >
-                  <Trash2 className="h-3 w-3" /> Clear ({obstacles.length})
+                  <Trash2 className="h-3 w-3" /> Clear ({obstacles.length}/{MAX_OBSTACLES})
                 </button>
               )}
             </div>
@@ -390,19 +403,24 @@ export default function WayframeStudioPage() {
             <div className="mt-2.5 flex gap-2">
               <button
                 onClick={() => setDropModeActive((v) => !v)}
-                className={`flex flex-1 items-center justify-center gap-1.5 rounded border px-2.5 py-1.5 font-mono text-xs font-semibold transition ${
+                disabled={obstacles.length >= MAX_OBSTACLES}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded border px-2.5 py-1.5 font-mono text-xs font-semibold transition disabled:opacity-40 ${
                   dropModeActive
                     ? "border-coral bg-coral text-carbon-950"
                     : "border-amber-500/70 bg-amber-500/15 text-amber-400 hover:bg-amber-500/25"
                 }`}
               >
                 <Crosshair className="h-3.5 w-3.5" />
-                {dropModeActive ? "Click 3D Road..." : "Click-to-Drop"}
+                {obstacles.length >= MAX_OBSTACLES
+                  ? "Max 12 Reached"
+                  : dropModeActive
+                    ? "Click 3D Road..."
+                    : "Click-to-Drop"}
               </button>
               <button
                 onClick={injectQuickHazard}
-                disabled={isReplanning}
-                className="rounded border border-carbon-700 bg-carbon-900 px-2.5 py-1.5 font-mono text-xs text-bone hover:border-amber-500"
+                disabled={isReplanning || obstacles.length >= MAX_OBSTACLES}
+                className="rounded border border-carbon-700 bg-carbon-900 px-2.5 py-1.5 font-mono text-xs text-bone hover:border-amber-500 disabled:opacity-40"
               >
                 Quick Drop
               </button>
