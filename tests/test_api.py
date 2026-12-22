@@ -49,6 +49,18 @@ def test_scene_frame_and_counterfactual_replay() -> None:
     assert len(rr.json()["replays"]) >= 1
 
 
+def test_counterfactual_rejects_excessive_obstacles() -> None:
+    too_many = [
+        {"obstacle_id": f"o-{i}", "kind": "construction_cone", "x": 10.0 + i, "y": 0.0}
+        for i in range(13)
+    ]
+    r = client.post(
+        "/api/scenes/sf-market-intersection/frames/12/counterfactual",
+        json={"obstacles": too_many},
+    )
+    assert r.status_code == 422
+
+
 def test_evals_endpoint() -> None:
     re = client.get("/api/evals")
     assert re.status_code == 200

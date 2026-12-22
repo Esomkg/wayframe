@@ -77,16 +77,16 @@ class HDMap(BaseModel):
 class CounterfactualObstacle(BaseModel):
     """User-injected 'what-if' obstacle in the 3D scene."""
 
-    obstacle_id: str
+    obstacle_id: str = Field(min_length=1, max_length=64)
     kind: Literal["jaywalker", "stalled_vehicle", "cut_in", "construction_cone"]
-    x: float
-    y: float
-    vx: float = 0.0
-    vy: float = 0.0
+    x: float = Field(ge=-100.0, le=100.0)
+    y: float = Field(ge=-60.0, le=60.0)
+    vx: float = Field(default=0.0, ge=-40.0, le=40.0)
+    vy: float = Field(default=0.0, ge=-40.0, le=40.0)
     yaw: float = 0.0
-    length: float = 4.4
-    width: float = 1.9
-    height: float = 1.55
+    length: float = Field(default=4.4, gt=0.0, le=20.0)
+    width: float = Field(default=1.9, gt=0.0, le=6.0)
+    height: float = Field(default=1.55, gt=0.0, le=6.0)
 
 
 class PlannedTrajectory(BaseModel):

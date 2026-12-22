@@ -44,7 +44,7 @@ def get_store() -> TelemetryStore:
 
 
 class CounterfactualRequest(BaseModel):
-    obstacles: list[CounterfactualObstacle] = Field(default_factory=list)
+    obstacles: list[CounterfactualObstacle] = Field(default_factory=list, max_length=12)
 
 
 @app.get("/api/health")
