@@ -11,15 +11,15 @@ from wayframe.schema import CounterfactualObstacle
 
 
 def test_counterfactual_obstacle_triggers_safe_replan() -> None:
-    scene = get_scene("sf-market-intersection")
+    scene = get_scene("bay-bridge-merge")
     forecaster = ONNXMotionForecaster()
     obs = CounterfactualObstacle(
-        obstacle_id="test-stalled", kind="stalled_vehicle", x=14.0, y=0.0
+        obstacle_id="test-stalled", kind="stalled_vehicle", x=18.0, y=0.0
     )
     extra = [obstacle_to_box(obs)]
-    forecasts = forecaster.forecast_scene_frame(scene, frame_idx=10, extra_agents=extra)
-    boxes = list(scene.frames[10].tracked_boxes) + extra
-    plan, candidates = plan_ego_trajectory(scene.frames[10].ego_pose, forecasts, boxes)
+    forecasts = forecaster.forecast_scene_frame(scene, frame_idx=16, extra_agents=extra)
+    boxes = list(scene.frames[16].tracked_boxes) + extra
+    plan, candidates = plan_ego_trajectory(scene.frames[16].ego_pose, forecasts, boxes)
     assert len(candidates) == 20
     assert plan.is_safe is True
     assert plan.action in ("nudge_left", "nudge_right", "yield", "emergency_brake", "cruise")

@@ -192,7 +192,7 @@ def fit_oriented_box_3d(cluster_xyz: np.ndarray) -> OrientedBox3D | None:
 def run_lidar_perception(
     points: np.ndarray,
     voxel_size: float = 0.2,
-    cluster_radius: float = 1.35,
+    cluster_radius: float = 1.05,
     min_cluster_points: int = 6,
     seed: int = 42,
 ) -> tuple[list[OrientedBox3D], np.ndarray]:

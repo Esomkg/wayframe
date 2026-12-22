@@ -98,7 +98,7 @@ def evaluate_tracking_mota() -> dict[str, float]:
                     total_fn += 1
 
             total_fp += max(0, len(trk_boxes) - len(matched_trk))
-            prev_gt_to_trk = curr_map
+            prev_gt_to_trk.update(curr_map)
 
     mota = 1.0 - (total_fn + total_fp + id_switches) / max(total_gt, 1)
     recall = 1.0 - total_fn / max(total_gt, 1)
@@ -142,8 +142,37 @@ def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str
         extra = [obstacle_to_box(obs)] if obs is not None else []
         forecasts = forecaster.forecast_scene_frame(scene, frame_idx, extra_agents=extra)
         boxes = list(scene.frames[frame_idx].tracked_boxes) + extra
-        plan, _ = plan_ego_trajectory(scene.frames[frame_idx].ego_pose, forecasts, boxes)
-        if plan.is_safe:
+        ego0 = scene.frames[frame_idx].ego_pose
+        plan, _ = plan_ego_trajectory(ego0, forecasts, boxes)
+
+        # Independently roll out planned ego waypoints against future ground-truth boxes + injected obstacles
+        collided = False
+        dt_plan = 0.2
+        for k, (wx, wy, _) in enumerate(plan.waypoints):
+            t_fut = (k + 1) * dt_plan
+            ego_box = ego0.model_copy(update={"x": wx, "y": wy, "yaw": 0.0})
+            fut_frame_idx = frame_idx + int(round(t_fut / scene.dt_s))
+            gt_obstacles = []
+            if fut_frame_idx < len(scene.frames):
+                fut_frame = scene.frames[fut_frame_idx]
+                ego_dx = fut_frame.ego_pose.x - ego0.x
+                ego_dy = fut_frame.ego_pose.y - ego0.y
+                for gb in fut_frame.gt_boxes:
+                    gt_obstacles.append(
+                        gb.model_copy(update={"x": gb.x + ego_dx, "y": gb.y + ego_dy})
+                    )
+            for ex in extra:
+                gt_obstacles.append(
+                    ex.model_copy(update={"x": ex.x + ex.vx * t_fut, "y": ex.y + ex.vy * t_fut})
+                )
+            for ob in gt_obstacles:
+                if bev_iou_oriented(ego_box, ob) > 0.0:
+                    collided = True
+                    break
+            if collided:
+                break
+
+        if not collided:
             safe_count += 1
         min_clearances.append(plan.min_clearance_m)
 

@@ -370,11 +370,11 @@ def _scene_construction_zone() -> DrivingScene:
         )
         agents = [
             OrientedBox3D(
-                x=22.0, y=-1.8, z=0.5, length=2.1, width=0.8, height=1.0,
+                x=25.5, y=-1.8, z=0.65, length=2.1, width=0.85, height=1.2,
                 yaw=0.0, vx=0.0, vy=0.0, agent_class=AgentClass.BARRIER, track_id="gt-barrier-1",
             ),
             OrientedBox3D(
-                x=26.5, y=-1.8, z=0.5, length=2.1, width=0.8, height=1.0,
+                x=30.5, y=-1.8, z=0.65, length=2.1, width=0.85, height=1.2,
                 yaw=0.0, vx=0.0, vy=0.0, agent_class=AgentClass.BARRIER, track_id="gt-barrier-2",
             ),
             OrientedBox3D(

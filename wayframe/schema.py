@@ -84,9 +84,9 @@ class CounterfactualObstacle(BaseModel):
     vx: float = Field(default=0.0, ge=-40.0, le=40.0)
     vy: float = Field(default=0.0, ge=-40.0, le=40.0)
     yaw: float = 0.0
-    length: float = Field(default=4.4, gt=0.0, le=20.0)
-    width: float = Field(default=1.9, gt=0.0, le=6.0)
-    height: float = Field(default=1.55, gt=0.0, le=6.0)
+    length: float | None = Field(default=None, gt=0.0, le=20.0)
+    width: float | None = Field(default=None, gt=0.0, le=6.0)
+    height: float | None = Field(default=None, gt=0.0, le=6.0)
 
 
 class PlannedTrajectory(BaseModel):

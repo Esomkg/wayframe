@@ -29,10 +29,10 @@ def obstacle_to_box(obs: CounterfactualObstacle) -> OrientedBox3D:
     return OrientedBox3D(
         x=obs.x,
         y=obs.y,
-        z=round(dh * 0.5, 3),
-        length=obs.length if obs.length > 0 else dl,
-        width=obs.width if obs.width > 0 else dw,
-        height=obs.height if obs.height > 0 else dh,
+        z=round((obs.height if obs.height is not None else dh) * 0.5, 3),
+        length=obs.length if obs.length is not None else dl,
+        width=obs.width if obs.width is not None else dw,
+        height=obs.height if obs.height is not None else dh,
         yaw=round(yaw, 4),
         vx=vx,
         vy=vy,
@@ -99,12 +99,11 @@ def plan_ego_trajectory(
                 pts = pts + [pts[-1]] * (n_steps - len(pts))
             hazard_tubes.append((mode.probability, comb_hl, comb_hw, pts))
 
-    forecasted_ids = {fc.track_id for fc in forecasts}
-    for tid, b in box_by_id.items():
-        if tid not in forecasted_ids:
-            ahl, ahw = _box_half_extents(b, b.agent_class)
-            pts = [(b.x + b.vx * (k + 1) * dt_s, b.y + b.vy * (k + 1) * dt_s) for k in range(n_steps)]
-            hazard_tubes.append((1.0, ego_half_length_m + ahl, ego_half_width_m + ahw, pts))
+    # Also include defensive constant-velocity kinematic tubes for all tracked/injected boxes
+    for b in tracked_boxes:
+        ahl, ahw = _box_half_extents(b, b.agent_class)
+        pts = [(b.x + b.vx * (k + 1) * dt_s, b.y + b.vy * (k + 1) * dt_s) for k in range(n_steps)]
+        hazard_tubes.append((0.8, ego_half_length_m + ahl, ego_half_width_m + ahw, pts))
 
     lateral_offsets = [0.0, 2.8, -2.8, 3.6, -3.6]
     speed_profiles = [
@@ -170,9 +169,12 @@ def plan_ego_trajectory(
             else:
                 action = base_action
 
-            # Composite cost: safety first, then progress, lane centering, comfort
+            # Composite cost: safety first (penalize penetration depth + high speed when unsafe), then progress/comfort
+            penetration_penalty = 140.0 * max(0.0, -min_clearance)
+            unsafe_speed_penalty = 0.0 if is_safe else (120.0 + 4.5 * target_v)
             cost = (
-                (0.0 if is_safe else 120.0)
+                unsafe_speed_penalty
+                + penetration_penalty
                 + 35.0 * collision_risk
                 + 2.2 * abs(lat_off)
                 + 1.6 * abs(v0 - target_v)
