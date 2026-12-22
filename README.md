@@ -80,13 +80,10 @@ pytest
 ruff check wayframe tests
 ```
 
-## $0/mo AWS Serverless Deployment (`infra/terraform/`)
+## $0/mo AWS Serverless Deployment (`infra/terraform/` + `scripts/deploy_aws.sh`)
 
-Provisions S3 + CloudFront OAC (3D WebGL static site), AWS Lambda + Function URL (FastAPI + Mangum + ONNX Runtime), and DynamoDB on-demand (counterfactual replay logs):
+Builds `dist/wayframe-lambda.zip` (FastAPI + Mangum + ONNX Runtime), provisions S3 + CloudFront OAC, AWS Lambda + Function URL, and DynamoDB on-demand via Terraform, then builds and syncs the static 3D WebGL Studio to S3:
 
 ```bash
-cd infra/terraform
-terraform init
-terraform plan
-terraform apply
+./scripts/deploy_aws.sh
 ```
