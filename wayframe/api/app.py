@@ -12,8 +12,11 @@ from mangum import Mangum
 from pydantic import BaseModel, Field
 
 from wayframe.api.store import TelemetryStore
-from wayframe.forecasting.runtime import ONNXMotionForecaster
-from wayframe.forecasting.train import DEFAULT_ARTIFACT_DIR, DEFAULT_ONNX_PATH
+from wayframe.forecasting.runtime import (
+    DEFAULT_ARTIFACT_DIR,
+    DEFAULT_ONNX_PATH,
+    ONNXMotionForecaster,
+)
 from wayframe.perception.scenes import get_scene, list_scene_metadata
 from wayframe.planner.frenet import obstacle_to_box, plan_ego_trajectory
 from wayframe.schema import CounterfactualObstacle

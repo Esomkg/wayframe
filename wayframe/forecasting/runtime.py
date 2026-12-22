@@ -8,8 +8,10 @@ import numpy as np
 import onnxruntime as ort
 
 from wayframe.forecasting.features import decode_agent_forecast, extract_agent_features
-from wayframe.forecasting.train import DEFAULT_ONNX_PATH, train_and_export
 from wayframe.schema import AgentForecast, DrivingScene, HDMap, OrientedBox3D
+
+DEFAULT_ARTIFACT_DIR = Path(__file__).resolve().parents[2] / "artifacts"
+DEFAULT_ONNX_PATH = DEFAULT_ARTIFACT_DIR / "mtr_forecaster.onnx"
 
 
 class ONNXMotionForecaster:
@@ -18,6 +20,8 @@ class ONNXMotionForecaster:
     def __init__(self, onnx_path: str | Path = DEFAULT_ONNX_PATH) -> None:
         self.onnx_path = Path(onnx_path)
         if not self.onnx_path.exists():
+            from wayframe.forecasting.train import train_and_export
+
             train_and_export(epochs=10, n_samples=1200, onnx_path=self.onnx_path)
         self.session = ort.InferenceSession(
             str(self.onnx_path), providers=["CPUExecutionProvider"]

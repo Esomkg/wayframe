@@ -14,9 +14,8 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from wayframe.forecasting.features import N_NEIGHBORS, P_LANES, S_LANE_PTS, T_HIST
 from wayframe.forecasting.model import MotionTransformerMTR, mtr_gmm_loss
+from wayframe.forecasting.runtime import DEFAULT_ARTIFACT_DIR, DEFAULT_ONNX_PATH
 
-DEFAULT_ARTIFACT_DIR = Path(__file__).resolve().parents[2] / "artifacts"
-DEFAULT_ONNX_PATH = DEFAULT_ARTIFACT_DIR / "mtr_forecaster.onnx"
 DEFAULT_PT_PATH = DEFAULT_ARTIFACT_DIR / "mtr_forecaster.pt"
 DEFAULT_REPORT_PATH = DEFAULT_ARTIFACT_DIR / "onnx_parity_report.json"
 
