@@ -161,6 +161,21 @@ def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str
                     gt_obstacles.append(
                         gb.model_copy(update={"x": gb.x + ego_dx, "y": gb.y + ego_dy})
                     )
+            else:
+                last_idx = len(scene.frames) - 1
+                last_frame = scene.frames[last_idx]
+                ego_dx = last_frame.ego_pose.x - ego0.x
+                ego_dy = last_frame.ego_pose.y - ego0.y
+                dt_extra = max(0.0, t_fut - (last_idx - frame_idx) * scene.dt_s)
+                for gb in last_frame.gt_boxes:
+                    gt_obstacles.append(
+                        gb.model_copy(
+                            update={
+                                "x": gb.x + ego_dx + gb.vx * dt_extra,
+                                "y": gb.y + ego_dy + gb.vy * dt_extra,
+                            }
+                        )
+                    )
             for ex in extra:
                 gt_obstacles.append(
                     ex.model_copy(update={"x": ex.x + ex.vx * t_fut, "y": ex.y + ex.vy * t_fut})

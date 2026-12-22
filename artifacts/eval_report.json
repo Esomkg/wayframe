@@ -14,7 +14,7 @@
       "minFDE_6": 1.2478,
       "miss_rate_2m": 0.19,
       "brier_minFDE": 1.8366,
-      "batch_eval_ms_per_agent": 0.138
+      "batch_eval_ms_per_agent": 0.2411
     },
     "tracking": {
       "mota": 0.7511,
