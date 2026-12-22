@@ -157,7 +157,16 @@ def _build_scene(
 
         cloud = np.vstack([ground_env, *agent_clouds]) if agent_clouds else ground_env
         detected, _ = run_lidar_perception(cloud, voxel_size=0.2, seed=seed + f)
-        tracked = tracker.step(detected)
+        # Track in world coordinates so Kalman velocity estimates true world velocity (no ego double-counting)
+        detected_world = [
+            b.model_copy(update={"x": round(b.x + ego.x, 3), "y": round(b.y + ego.y, 3)})
+            for b in detected
+        ]
+        tracked_world = tracker.step(detected_world)
+        tracked = [
+            b.model_copy(update={"x": round(b.x - ego.x, 3), "y": round(b.y - ego.y, 3)})
+            for b in tracked_world
+        ]
 
         # Downsample point cloud slightly for fast JSON/WebGL transport (~1.8k pts/frame)
         stride_idx = np.linspace(0, len(cloud) - 1, min(len(cloud), 1850), dtype=int)
