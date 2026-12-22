@@ -58,6 +58,18 @@ def _agent_extents(agent_class: AgentClass) -> tuple[float, float]:
     return (0.45, 0.45)
 
 
+def _box_half_extents(box: OrientedBox3D | None, agent_class: AgentClass) -> tuple[float, float]:
+    """Return yaw-projected (half_length_m, half_width_m) safety footprint."""
+    min_hl, min_hw = _agent_extents(agent_class)
+    if box is None:
+        return (min_hl, min_hw)
+    c = abs(math.cos(box.yaw))
+    s = abs(math.sin(box.yaw))
+    proj_hl = 0.5 * (box.length * c + box.width * s)
+    proj_hw = 0.5 * (box.length * s + box.width * c)
+    return (max(min_hl, proj_hl), max(min_hw, proj_hw))
+
+
 def plan_ego_trajectory(
     ego_pose: OrientedBox3D,
     forecasts: list[AgentForecast],
@@ -76,7 +88,7 @@ def plan_ego_trajectory(
     hazard_tubes: list[tuple[float, float, float, list[tuple[float, float]]]] = []
     # Each entry: (weight, comb_hl, comb_hw, [(x_t, y_t) for t=1..n_steps])
     for fc in forecasts:
-        ahl, ahw = _agent_extents(fc.agent_class)
+        ahl, ahw = _box_half_extents(box_by_id.get(fc.track_id), fc.agent_class)
         comb_hl = ego_half_length_m + ahl
         comb_hw = ego_half_width_m + ahw
         for idx, mode in enumerate(fc.modes[:2]):
@@ -90,7 +102,7 @@ def plan_ego_trajectory(
     forecasted_ids = {fc.track_id for fc in forecasts}
     for tid, b in box_by_id.items():
         if tid not in forecasted_ids:
-            ahl, ahw = _agent_extents(b.agent_class)
+            ahl, ahw = _box_half_extents(b, b.agent_class)
             pts = [(b.x + b.vx * (k + 1) * dt_s, b.y + b.vy * (k + 1) * dt_s) for k in range(n_steps)]
             hazard_tubes.append((1.0, ego_half_length_m + ahl, ego_half_width_m + ahw, pts))
 
