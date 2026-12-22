@@ -8,6 +8,11 @@ output "cloudfront_url" {
   value       = "https://${aws_cloudfront_distribution.studio.domain_name}"
 }
 
+output "cloudfront_distribution_id" {
+  description = "CloudFront distribution ID for cache invalidation on redeploy"
+  value       = aws_cloudfront_distribution.studio.id
+}
+
 output "lambda_api_url" {
   description = "Serverless Lambda Function URL for FastAPI + ONNX inference"
   value       = aws_lambda_function_url.api.function_url

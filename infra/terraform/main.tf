@@ -157,6 +157,27 @@ resource "aws_cloudwatch_log_group" "lambda" {
   retention_in_days = 7
 }
 
+# Private S3 bucket for Lambda deployment zip (bypasses 50 MB direct-upload API limit)
+resource "aws_s3_bucket" "lambda_artifacts" {
+  bucket        = "${var.project_name}-lambda-${random_id.suffix.hex}"
+  force_destroy = true
+}
+
+resource "aws_s3_bucket_public_access_block" "lambda_artifacts" {
+  bucket                  = aws_s3_bucket.lambda_artifacts.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_object" "lambda_pkg" {
+  bucket = aws_s3_bucket.lambda_artifacts.id
+  key    = "wayframe-lambda.zip"
+  source = var.lambda_zip_path
+  etag   = fileexists(var.lambda_zip_path) ? filemd5(var.lambda_zip_path) : null
+}
+
 resource "aws_lambda_function" "api" {
   function_name    = "${var.project_name}-api"
   role             = aws_iam_role.lambda.arn
@@ -164,7 +185,8 @@ resource "aws_lambda_function" "api" {
   runtime          = "python3.11"
   memory_size      = 1024
   timeout          = 15
-  filename         = var.lambda_zip_path
+  s3_bucket        = aws_s3_bucket.lambda_artifacts.id
+  s3_key           = aws_s3_object.lambda_pkg.key
   source_code_hash = fileexists(var.lambda_zip_path) ? filebase64sha256(var.lambda_zip_path) : null
 
   environment {
@@ -173,7 +195,7 @@ resource "aws_lambda_function" "api" {
     }
   }
 
-  depends_on = [aws_cloudwatch_log_group.lambda]
+  depends_on = [aws_cloudwatch_log_group.lambda, aws_s3_object.lambda_pkg]
 }
 
 resource "aws_lambda_function_url" "api" {
