@@ -6,27 +6,80 @@
     "minFDE_6_max": 2.6,
     "miss_rate_2m_max": 0.35,
     "mota_min": 0.7,
-    "collision_rate_max": 0.0
+    "collision_rate_max": 0.0,
+    "all_frames_collision_rate_max": 0.1
   },
   "metrics": {
     "forecasting": {
-      "minADE_6": 0.4918,
-      "minFDE_6": 1.2478,
-      "miss_rate_2m": 0.19,
-      "brier_minFDE": 1.8366,
-      "batch_eval_ms_per_agent": 0.2411
+      "minADE_6": 0.4683,
+      "minFDE_6": 0.8648,
+      "miss_rate_2m": 0.0945,
+      "brier_minFDE": 1.0698,
+      "top1_ADE": 0.9331,
+      "top1_FDE": 1.8535,
+      "const_velocity_ADE": 2.329,
+      "const_velocity_FDE": 4.6457,
+      "horizon_s": 5.0,
+      "forecasts_scored": 688,
+      "per_scene": {
+        "sf-market-intersection": {
+          "minADE_6": 0.369,
+          "minFDE_6": 0.7742,
+          "miss_rate_2m": 0.075,
+          "brier_minFDE": 0.9623,
+          "top1_ADE": 0.8865,
+          "top1_FDE": 1.9098,
+          "const_velocity_ADE": 2.5849,
+          "const_velocity_FDE": 5.5682
+        },
+        "bay-bridge-merge": {
+          "minADE_6": 0.5754,
+          "minFDE_6": 1.1289,
+          "miss_rate_2m": 0.1265,
+          "brier_minFDE": 1.4053,
+          "top1_ADE": 1.1953,
+          "top1_FDE": 2.4046,
+          "const_velocity_ADE": 3.7498,
+          "const_velocity_FDE": 7.3789
+        },
+        "mission-crosswalk": {
+          "minADE_6": 0.4124,
+          "minFDE_6": 0.7502,
+          "miss_rate_2m": 0.0783,
+          "brier_minFDE": 0.9067,
+          "top1_ADE": 0.6912,
+          "top1_FDE": 1.3662,
+          "const_velocity_ADE": 1.3355,
+          "const_velocity_FDE": 2.469
+        },
+        "soma-construction-zone": {
+          "minADE_6": 0.541,
+          "minFDE_6": 0.8219,
+          "miss_rate_2m": 0.1026,
+          "brier_minFDE": 1.024,
+          "top1_ADE": 0.9713,
+          "top1_FDE": 1.7134,
+          "const_velocity_ADE": 1.5464,
+          "const_velocity_FDE": 2.8708
+        }
+      }
     },
     "tracking": {
-      "mota": 0.7511,
-      "recall": 0.7964,
-      "id_switches": 14,
+      "mota": 0.9578,
+      "recall": 0.9925,
+      "id_switches": 8,
       "total_gt_objects": 663
     },
     "safety": {
       "scenarios_evaluated": 5,
       "safe_plans": 5,
       "collision_rate": 0.0,
-      "avg_min_clearance_m": 0.344
+      "avg_min_clearance_m": 0.602,
+      "stress_test_collided": true,
+      "all_frames_checked": 150,
+      "all_frames_collided": 9,
+      "all_frames_unavoidable": 6,
+      "all_frames_collision_rate": 0.06
     }
   }
 }

@@ -20,13 +20,13 @@ Waymo-style **3D Autonomous Perception, VectorNet/MTR Multi-Modal Motion Forecas
 │  • Agent-centric Polyline Subgraph + Neighbor Encoder  │
 │  • Agent-Map & Agent-Agent Multi-Head Cross-Attention  │
 │  • 6-Mode GMM Trajectory Decoder (5.0s @ 5 Hz) + NMS   │
-│  • Exported to ONNX (0.39 MB, 0.59 ms P50 CPU)         │
+│  • Exported to ONNX (0.39 MB, 0.41 ms P50 CPU)         │
 └───────────────────────────┬────────────────────────────┘
                             ▼
 ┌────────────────────────────────────────────────────────┐
 │ 3. Counterfactual Planner & Eval Gate (planner/, evals)│
 │  • Click-to-Drop Hazards (Jaywalker / Stalled / Cut-In)│
-│  • 20-Candidate Frenet/MPC Lattice + Safety Critic     │
+│  • 108-Candidate Frenet/MPC Lattice + Safety Critic     │
 │  • CI Gate: minADE@6, minFDE@6, MR@2m, MOTA, Collisions│
 └───────────────────────────┬────────────────────────────┘
                             ▼
@@ -38,19 +38,30 @@ Waymo-style **3D Autonomous Perception, VectorNet/MTR Multi-Modal Motion Forecas
 └────────────────────────────────────────────────────────┘
 ```
 
-## Verified Benchmarks (`artifacts/eval_report.json` & `onnx_parity_report.json`)
+## Benchmarks (`artifacts/eval_report.json` & `onnx_parity_report.json`)
+
+Forecasts are scored on the four app scenes over 5 s, from real tracker output. The model never trains on these scenes. **All data is simulated**; no real-world driving data is used yet.
 
 | Metric | Value | CI Gate Threshold |
 | --- | --- | --- |
-| **minADE@6** (5.0s horizon) | **0.4918 m** | <= 1.25 m |
-| **minFDE@6** (5.0s horizon) | **1.2478 m** | <= 2.60 m |
-| **Miss Rate (MR@2m)** | **19.0%** | <= 35.0% |
-| **Brier-minFDE** | **1.8366** | — |
-| **3D Tracking MOTA** | **73.91%** (0 ID switches) | >= 70.0% |
-| **Closed-Loop Collision Rate** | **0.0%** (5/5 safe plans) | == 0.0% |
-| **ONNX Model Size** | **0.386 MB** | < 10.0 MB |
-| **PyTorch vs ONNX Max Diff** | **3.8e-6** | < 1e-4 |
-| **ONNX CPU Latency (batch=4)** | **0.594 ms P50** / 1.445 ms P95 | < 25 ms |
+| **minADE@6** (5.0s horizon) | **0.47 m** | <= 1.25 m |
+| **minFDE@6** (5.0s horizon) | **0.86 m** | <= 2.60 m |
+| **Miss Rate (MR@2m)** | **9.5%** | <= 35.0% |
+| **Most likely mode ADE** | **0.93 m** | < constant velocity (2.33 m), overall and in every scene |
+| **3D Tracking MOTA** | **95.8%** (8 ID switches) | >= 70.0% |
+| **Planner collisions, 5 fixed scenarios** | **0 of 5** | 0 |
+| **Planner stress test** (close jaywalker + turning car) | **collides** | reported only |
+| **Planner collisions, every scene frame** | **9 of 150** (6 unavoidable) | <= 10% |
+| **ONNX Model Size** | **0.387 MB** | < 10.0 MB |
+| **PyTorch vs ONNX Max Diff** | **2.7e-5** | < 1e-4 |
+| **ONNX CPU Latency (batch=4)** | **0.41 ms P50** / 0.47 ms P95 | < 25 ms |
+
+**Known issues**
+
+- The planner fails the reported stress test: a jaywalker 12 m ahead in the SF intersection while a car turns left across the ego lane and a pedestrian crosses. None of the planner's 108 moves avoids contact; about 2% of 3,080 sampled motions do.
+- The planner passes the gated jaywalker case by speeding up slightly and edging around, not by yielding. It has no rule to give way to pedestrians.
+- Planner collisions are checked against the agents' true future positions. Each plan is followed for 5 s without replanning, and other agents do not react.
+- The planner does not use the lane map, so it may choose a swerve that leaves the road.
 
 ## Quickstart (Local)
 
@@ -69,7 +80,7 @@ cd web && npm install && npm run dev
 ## Training, Evaluation & Tests
 
 ```bash
-# Retrain MotionTransformerMTR & export verified ONNX weights
+# Retrain on random simulated scenes & export verified ONNX weights (about 35 min on 2 CPU cores)
 python -m wayframe.forecasting.train
 
 # Run Waymo-metric CI evaluation gate

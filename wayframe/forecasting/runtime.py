@@ -8,6 +8,7 @@ import numpy as np
 import onnxruntime as ort
 
 from wayframe.forecasting.features import decode_agent_forecast, extract_agent_features
+from wayframe.perception.scenes import collect_track_histories
 from wayframe.schema import AgentForecast, DrivingScene, HDMap, OrientedBox3D
 
 DEFAULT_ARTIFACT_DIR = Path(__file__).resolve().parents[2] / "artifacts"
@@ -22,7 +23,7 @@ class ONNXMotionForecaster:
         if not self.onnx_path.exists():
             from wayframe.forecasting.train import train_and_export
 
-            train_and_export(epochs=10, n_samples=1200, onnx_path=self.onnx_path)
+            train_and_export(epochs=10, n_scenes=120, onnx_path=self.onnx_path)
         self.session = ort.InferenceSession(
             str(self.onnx_path), providers=["CPUExecutionProvider"]
         )
@@ -71,14 +72,9 @@ class ONNXMotionForecaster:
         frame_idx: int,
         extra_agents: list[OrientedBox3D] | None = None,
     ) -> list[AgentForecast]:
-        """Collect 10-frame track histories up to frame_idx and forecast all tracked agents."""
+        """Forecast all tracked agents from their last 10 frames of ego-motion-compensated history."""
         frame = scene.frames[frame_idx]
-        start_idx = max(0, frame_idx - 9)
-        histories: dict[str, list[OrientedBox3D]] = {}
-        for f in range(start_idx, frame_idx + 1):
-            for box in scene.frames[f].tracked_boxes:
-                if box.track_id:
-                    histories.setdefault(box.track_id, []).append(box)
+        histories = collect_track_histories(scene, frame_idx)
 
         agents = list(frame.tracked_boxes)
         if extra_agents:

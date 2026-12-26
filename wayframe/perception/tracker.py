@@ -9,6 +9,9 @@ from scipy.optimize import linear_sum_assignment
 
 from wayframe.schema import AgentClass, OrientedBox3D
 
+INITIAL_SPEED_VAR = 150.0  # (m/s)^2
+POSITION_NOISE_VAR = 0.04  # m^2, about 0.2 m of box-centre jitter
+
 
 def wrap_angle(theta: float) -> float:
     """Wrap angle in radians to [-pi, pi]."""
@@ -124,14 +127,15 @@ class KalmanBoxTrack:
             [box.x, box.y, box.z, box.yaw, box.length, box.width, box.height, box.vx, box.vy],
             dtype=np.float64,
         )
-        self.P = np.diag([0.5, 0.5, 0.3, 0.2, 0.3, 0.3, 0.3, 4.0, 4.0])
+        # A new track has no velocity measurement yet: allow for motorway speeds, not just walking pace
+        self.P = np.diag([0.5, 0.5, 0.3, 0.2, 0.3, 0.3, 0.3, INITIAL_SPEED_VAR, INITIAL_SPEED_VAR])
         self.F = np.eye(9, dtype=np.float64)
         self.F[0, 7] = dt
         self.F[1, 8] = dt
         self.H = np.zeros((7, 9), dtype=np.float64)
         self.H[:7, :7] = np.eye(7, dtype=np.float64)
         self.Q = np.diag([0.08, 0.08, 0.02, 0.03, 0.01, 0.01, 0.01, 0.8, 0.8])
-        self.R = np.diag([0.25, 0.25, 0.15, 0.15, 0.2, 0.2, 0.15])
+        self.R = np.diag([POSITION_NOISE_VAR, POSITION_NOISE_VAR, 0.15, 0.15, 0.2, 0.2, 0.15])
 
     def predict(self) -> OrientedBox3D:
         self.x = self.F @ self.x
@@ -190,11 +194,13 @@ class AB3DMOTTracker:
         max_age: int = 3,
         min_hits: int = 2,
         max_center_dist: float = 4.0,
+        coast_min_hits: int = 4,
     ) -> None:
         self.dt = dt
         self.max_age = max_age
         self.min_hits = min_hits
         self.max_center_dist = max_center_dist
+        self.coast_min_hits = coast_min_hits
         self._next_id = 1
         self._tracks: list[KalmanBoxTrack] = []
 
@@ -239,5 +245,7 @@ class AB3DMOTTracker:
         return [
             t.to_box()
             for t in self._tracks
-            if t.time_since_update == 0 and (t.hits >= self.min_hits or t.age <= 1)
+            if (t.time_since_update == 0 and (t.hits >= self.min_hits or t.age <= 1))
+            # An established agent that is briefly hidden is still there: report its predicted box
+            or (t.time_since_update > 0 and t.hits >= self.coast_min_hits)
         ]

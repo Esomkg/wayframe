@@ -234,11 +234,19 @@ export default function WayframeStudioPage() {
           )}
 
           {evals?.eval_gate && (
-            <div className="hidden items-center gap-1.5 rounded border border-phosphor/40 bg-phosphor/10 px-2 py-1 font-mono text-[11px] text-phosphor xl:flex">
+            <div
+              title={evals.eval_gate.failures.join("; ") || "All evaluation limits met"}
+              className={`hidden items-center gap-1.5 rounded border px-2 py-1 font-mono text-[11px] xl:flex ${
+                evals.eval_gate.passed
+                  ? "border-phosphor/40 bg-phosphor/10 text-phosphor"
+                  : "border-coral bg-coral/15 text-coral"
+              }`}
+            >
               <ShieldCheck className="h-3.5 w-3.5" />
               <span>
                 minADE {evals.eval_gate.metrics.forecasting.minADE_6.toFixed(2)}m · MOTA{" "}
-                {(evals.eval_gate.metrics.tracking.mota * 100).toFixed(1)}% · 0% COLL
+                {(evals.eval_gate.metrics.tracking.mota * 100).toFixed(1)}% ·{" "}
+                {(evals.eval_gate.metrics.safety.collision_rate * 100).toFixed(0)}% COLL
               </span>
             </div>
           )}

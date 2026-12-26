@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
@@ -121,7 +122,11 @@ def _arc_points(
     ]
 
 
-def _build_scene(
+# Scripted (ego, agents) motion of each named scene, so evaluation can read true positions past the last frame
+_SCENE_SCRIPTS: dict[str, Callable[[float], tuple[OrientedBox3D, list[OrientedBox3D]]]] = {}
+
+
+def build_scene(
     scene_id: str,
     name: str,
     description: str,
@@ -133,7 +138,7 @@ def _build_scene(
     seed: int = 42,
 ) -> DrivingScene:
     rng = np.random.default_rng(seed)
-    tracker = AB3DMOTTracker(dt=dt_s, max_age=3, min_hits=1)
+    tracker = AB3DMOTTracker(dt=dt_s, max_age=6, min_hits=1)
     frames: list[SceneFrame] = []
 
     for f in range(n_frames):
@@ -170,7 +175,7 @@ def _build_scene(
 
         # Downsample point cloud slightly for fast JSON/WebGL transport (~1.8k pts/frame)
         stride_idx = np.linspace(0, len(cloud) - 1, min(len(cloud), 1850), dtype=int)
-        pts_list = [[round(float(v), 2) for v in row] for row in cloud[stride_idx]]
+        pts_list = np.round(cloud[stride_idx].astype(np.float64), 2).tolist()
 
         frames.append(
             SceneFrame(
@@ -195,13 +200,26 @@ def _build_scene(
     )
 
 
+def _left_turn_pose(travelled: float, speed: float) -> tuple[float, float, float, float]:
+    """Pose of the SF left-turner after `travelled` metres: wb lane, then the turn arc, then sb-main."""
+    start_x, lane_y, arc_x, radius = 32.0, 5.4, 23.4, 7.4
+    approach, arc_len = start_x - arc_x, radius * math.pi / 2
+    if travelled <= approach:
+        return start_x - travelled, lane_y, math.pi, speed
+    if travelled <= approach + arc_len:
+        ang = (travelled - approach) / radius
+        x, y = arc_x - radius * math.sin(ang), lane_y - radius * (1.0 - math.cos(ang))
+        return x, y, math.pi + ang, speed
+    return arc_x - radius, lane_y - radius - (travelled - approach - arc_len), 1.5 * math.pi, speed
+
+
 def _scene_sf_intersection() -> DrivingScene:
     hd_map = HDMap(
         lanes=[
             LanePolyline(lane_id="eb-right", lane_type="driving", points=_line_points(-40, -1.8, 60, -1.8)),
             LanePolyline(lane_id="eb-left", lane_type="driving", points=_line_points(-40, 1.8, 60, 1.8)),
             LanePolyline(lane_id="wb-right", lane_type="driving", points=_line_points(60, 5.4, -40, 5.4)),
-            LanePolyline(lane_id="wb-left-turn", lane_type="turn_left", points=_arc_points(18, -2.0, 7.4, math.pi / 2, math.pi)),
+            LanePolyline(lane_id="wb-left-turn", lane_type="turn_left", points=_arc_points(23.4, -2.0, 7.4, math.pi / 2, math.pi)),
             LanePolyline(lane_id="nb-main", lane_type="driving", points=_line_points(20, -35, 20, 35)),
             LanePolyline(lane_id="sb-main", lane_type="driving", points=_line_points(16, 35, 16, -35)),
             LanePolyline(lane_id="eb-bike", lane_type="bike", points=_line_points(-40, -4.4, 60, -4.4), speed_limit_mps=7.0),
@@ -218,11 +236,8 @@ def _scene_sf_intersection() -> DrivingScene:
             x=round(t * 7.2, 3), y=-1.8, z=0.85, length=4.6, width=1.95, height=1.65,
             yaw=0.0, vx=7.2, vy=0.0, agent_class=AgentClass.EGO, track_id="ego",
         )
-        # Unprotected left-turning oncoming SUV
-        turn_prog = min(1.0, t / 3.8)
-        ang = math.pi * 0.5 + turn_prog * (math.pi * 0.45)
-        suv_x = 18.0 + 7.8 * math.cos(ang) + (1.0 - turn_prog) * 14.0
-        suv_y = -2.0 + 7.8 * math.sin(ang)
+        # Unprotected left-turning oncoming SUV: follows the wb-left-turn lane onto sb-main
+        suv_x, suv_y, suv_yaw, suv_v = _left_turn_pose(6.6 * t - 0.2 * t * t, 6.6 - 0.4 * t)
         agents = [
             OrientedBox3D(
                 x=round(15.0 + t * 8.1, 3), y=-1.8, z=0.78, length=4.5, width=1.9, height=1.5,
@@ -230,24 +245,26 @@ def _scene_sf_intersection() -> DrivingScene:
             ),
             OrientedBox3D(
                 x=round(suv_x, 3), y=round(suv_y, 3), z=0.9, length=4.8, width=2.05, height=1.8,
-                yaw=round(ang + math.pi / 2, 4), vx=-5.2, vy=-2.8, agent_class=AgentClass.VEHICLE, track_id="gt-left-turn",
+                yaw=round(suv_yaw, 4), vx=round(suv_v * math.cos(suv_yaw), 3), vy=round(suv_v * math.sin(suv_yaw), 3),
+                agent_class=AgentClass.VEHICLE, track_id="gt-left-turn",
             ),
             OrientedBox3D(
                 x=round(8.0 + t * 4.6, 3), y=-4.4, z=0.85, length=1.8, width=0.7, height=1.6,
                 yaw=0.0, vx=4.6, vy=0.0, agent_class=AgentClass.CYCLIST, track_id="gt-cyclist",
             ),
             OrientedBox3D(
-                x=11.5, y=round(-6.8 + t * 1.45, 3), z=0.88, length=0.65, width=0.65, height=1.75,
+                x=12.6, y=round(-7.8 + t * 1.45, 3), z=0.88, length=0.65, width=0.65, height=1.75,
                 yaw=round(math.pi / 2, 4), vx=0.0, vy=1.45, agent_class=AgentClass.PEDESTRIAN, track_id="gt-ped-1",
             ),
             OrientedBox3D(
-                x=round(38.0 - t * 9.5, 3), y=5.4, z=0.8, length=4.4, width=1.85, height=1.5,
+                x=round(54.0 - t * 9.5, 3), y=5.4, z=0.8, length=4.4, width=1.85, height=1.5,
                 yaw=round(math.pi, 4), vx=-9.5, vy=0.0, agent_class=AgentClass.VEHICLE, track_id="gt-oncoming",
             ),
         ]
         return ego, agents
 
-    return _build_scene(
+    _SCENE_SCRIPTS["sf-market-intersection"] = agents_at
+    return build_scene(
         scene_id="sf-market-intersection",
         name="SF Market St. Unprotected Left & Crosswalk",
         description="4-way urban intersection with oncoming unprotected left-turn SUV, bike-lane cyclist, and crosswalk pedestrian.",
@@ -295,7 +312,8 @@ def _scene_highway_merge() -> DrivingScene:
         ]
         return ego, agents
 
-    return _build_scene(
+    _SCENE_SCRIPTS["bay-bridge-merge"] = agents_at
+    return build_scene(
         scene_id="bay-bridge-merge",
         name="Bay Bridge On-Ramp Cut-In Merge",
         description="High-speed 3-lane highway merge with aggressive on-ramp sedan converging into ego lane and fast traffic in adjacent lane.",
@@ -334,17 +352,18 @@ def _scene_mission_crosswalk() -> DrivingScene:
                 yaw=round(math.pi / 2, 4), vx=0.0, vy=1.65, agent_class=AgentClass.PEDESTRIAN, track_id="gt-jaywalker",
             ),
             OrientedBox3D(
-                x=21.2, y=round(4.0 - t * 1.35, 3), z=0.85, length=0.65, width=0.65, height=1.7,
+                x=21.2, y=round(5.5 - t * 1.35, 3), z=0.85, length=0.65, width=0.65, height=1.7,
                 yaw=round(-math.pi / 2, 4), vx=0.0, vy=-1.35, agent_class=AgentClass.PEDESTRIAN, track_id="gt-ped-2",
             ),
             OrientedBox3D(
-                x=round(34.0 - t * 7.8, 3), y=1.8, z=0.8, length=4.5, width=1.9, height=1.55,
+                x=round(30.0 - t * 7.8, 3), y=1.8, z=0.8, length=4.5, width=1.9, height=1.55,
                 yaw=round(math.pi, 4), vx=-7.8, vy=0.0, agent_class=AgentClass.VEHICLE, track_id="gt-oncoming-sedan",
             ),
         ]
         return ego, agents
 
-    return _build_scene(
+    _SCENE_SCRIPTS["mission-crosswalk"] = agents_at
+    return build_scene(
         scene_id="mission-crosswalk",
         name="Mission Corridor Occluded Crosswalk",
         description="Dense urban street with a parked delivery van occluding a pedestrian stepping briskly into the crosswalk.",
@@ -378,7 +397,7 @@ def _scene_construction_zone() -> DrivingScene:
                 yaw=0.0, vx=0.0, vy=0.0, agent_class=AgentClass.BARRIER, track_id="gt-barrier-2",
             ),
             OrientedBox3D(
-                x=round(6.0 + t * 9.2, 3), y=1.8, z=0.85, length=4.7, width=1.98, height=1.7,
+                x=round(24.0 + t * 9.2, 3), y=1.8, z=0.85, length=4.7, width=1.98, height=1.7,
                 yaw=0.0, vx=9.2, vy=0.0, agent_class=AgentClass.VEHICLE, track_id="gt-adjacent-suv",
             ),
             OrientedBox3D(
@@ -389,7 +408,8 @@ def _scene_construction_zone() -> DrivingScene:
         ]
         return ego, agents
 
-    return _build_scene(
+    _SCENE_SCRIPTS["soma-construction-zone"] = agents_at
+    return build_scene(
         scene_id="soma-construction-zone",
         name="SoMa Construction Lane Drop & Zipper Merge",
         description="Right lane closed by Jersey barriers requiring a safe lateral nudge around barriers while coordinating with left-lane traffic.",
@@ -417,6 +437,32 @@ def get_scene(scene_id: str) -> DrivingScene:
     if scene_id not in scenes:
         raise KeyError(f"Unknown scene_id '{scene_id}'. Available: {list(scenes.keys())}")
     return scenes[scene_id]
+
+
+def scene_ground_truth(scene_id: str, t: float) -> list[OrientedBox3D]:
+    """True agent boxes in world coordinates at time `t` (seconds) of a named scene."""
+    get_scene(scene_id)
+    return _SCENE_SCRIPTS[scene_id](t)[1]
+
+
+def collect_track_histories(
+    scene: DrivingScene, frame_idx: int, n_hist: int = 10
+) -> dict[str, list[OrientedBox3D]]:
+    """Return each track's last `n_hist` boxes, all expressed in the ego frame of `frame_idx`.
+
+    Tracked boxes are stored relative to the ego pose of their own frame. Without this shift, ego
+    motion would look like agent motion.
+    """
+    ego = scene.frames[frame_idx].ego_pose
+    histories: dict[str, list[OrientedBox3D]] = {}
+    for past in scene.frames[max(0, frame_idx - n_hist + 1) : frame_idx + 1]:
+        dx, dy = past.ego_pose.x - ego.x, past.ego_pose.y - ego.y
+        for box in past.tracked_boxes:
+            if box.track_id:
+                histories.setdefault(box.track_id, []).append(
+                    box.model_copy(update={"x": box.x + dx, "y": box.y + dy})
+                )
+    return histories
 
 
 def list_scene_metadata() -> list[dict]:

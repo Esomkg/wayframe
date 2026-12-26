@@ -106,6 +106,7 @@ export interface CounterfactualObstacle {
 export interface EvalReports {
   eval_gate?: {
     passed: boolean;
+    failures: string[];
     metrics: {
       forecasting: {
         minADE_6: number;

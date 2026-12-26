@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import time
@@ -12,93 +13,20 @@ import onnxruntime as ort
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
-from wayframe.forecasting.features import N_NEIGHBORS, P_LANES, S_LANE_PTS, T_HIST
+from wayframe.forecasting.features import (
+    HIST_DIM,
+    MAP_DIM,
+    N_NEIGHBORS,
+    P_LANES,
+    S_LANE_PTS,
+    T_HIST,
+)
 from wayframe.forecasting.model import MotionTransformerMTR, mtr_gmm_loss
+from wayframe.forecasting.procedural import build_training_dataset
 from wayframe.forecasting.runtime import DEFAULT_ARTIFACT_DIR, DEFAULT_ONNX_PATH
 
 DEFAULT_PT_PATH = DEFAULT_ARTIFACT_DIR / "mtr_forecaster.pt"
 DEFAULT_REPORT_PATH = DEFAULT_ARTIFACT_DIR / "onnx_parity_report.json"
-
-
-def build_training_dataset(
-    n_samples: int = 2400, future_steps: int = 25, seed: int = 42
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Synthesize diverse multi-modal driving rollouts in canonical agent-centric coordinates.
-
-    Covers 5 realistic maneuvers: straight cruise, acceleration/braking, lane-change left/right,
-    unprotected left/right intersection turns, and pedestrian crosswalk motion.
-    """
-    rng = np.random.default_rng(seed)
-    hists = np.zeros((n_samples, T_HIST, 6), dtype=np.float32)
-    nbs = np.zeros((n_samples, N_NEIGHBORS, 6), dtype=np.float32)
-    maps = np.zeros((n_samples, P_LANES, S_LANE_PTS, 4), dtype=np.float32)
-    futures = np.zeros((n_samples, future_steps, 2), dtype=np.float32)
-
-    t_hist = np.arange(-(T_HIST - 1), 1, dtype=np.float32) * 0.1
-    t_fut = np.arange(1, future_steps + 1, dtype=np.float32) * 0.2
-
-    for i in range(n_samples):
-        maneuver = i % 5
-        if maneuver == 0:  # Straight cruise
-            v0 = float(rng.uniform(4.0, 18.0))
-            acc = float(rng.uniform(-0.8, 0.8))
-            lat_v = 0.0
-            yaw_rate = 0.0
-        elif maneuver == 1:  # Braking / yielding for lead vehicle
-            v0 = float(rng.uniform(5.0, 15.0))
-            acc = float(rng.uniform(-3.2, -1.0))
-            lat_v = 0.0
-            yaw_rate = 0.0
-            # Place a slower lead neighbor directly ahead
-            nbs[i, 0] = [float(rng.uniform(6.0, 16.0)), 0.0, max(0.0, v0 - 5.0), 0.0, 0.25, 1.0]
-        elif maneuver == 2:  # Lane change left or right
-            v0 = float(rng.uniform(7.0, 16.0))
-            acc = float(rng.uniform(-0.5, 0.6))
-            sign = 1.0 if rng.random() > 0.5 else -1.0
-            lat_v = sign * float(rng.uniform(0.6, 1.3))
-            yaw_rate = 0.0
-        elif maneuver == 3:  # Intersection turn
-            v0 = float(rng.uniform(4.0, 9.0))
-            acc = float(rng.uniform(-0.6, 0.4))
-            sign = 1.0 if rng.random() > 0.5 else -1.0
-            lat_v = 0.0
-            yaw_rate = sign * float(rng.uniform(0.14, 0.28))
-        else:  # Pedestrian / cyclist
-            v0 = float(rng.uniform(1.0, 5.0))
-            acc = float(rng.uniform(-0.2, 0.2))
-            lat_v = float(rng.uniform(-0.2, 0.2))
-            yaw_rate = float(rng.uniform(-0.04, 0.04))
-
-        # Populate history in agent-centric frame
-        for k, th in enumerate(t_hist):
-            vx_k = max(0.0, v0 + acc * th)
-            vy_k = lat_v
-            xh = v0 * th + 0.5 * acc * th * th
-            yh = lat_v * th + 0.5 * v0 * yaw_rate * th * th
-            psi = yaw_rate * th
-            hists[i, k] = [xh, yh, vx_k, vy_k, math.cos(psi), math.sin(psi)]
-
-        # Populate HD map lane polylines aligned with intended corridor
-        for p in range(3):
-            lane_y = (p - 1) * 3.6
-            xs = np.linspace(-5.0, 45.0, S_LANE_PTS + 1)
-            ys = lane_y + 0.5 * yaw_rate * np.maximum(xs, 0.0) ** 2 / max(v0, 2.0)
-            for s in range(S_LANE_PTS):
-                maps[i, p, s] = [xs[s], ys[s], xs[s + 1] - xs[s], ys[s + 1] - ys[s]]
-
-        # Populate ground-truth future trajectory
-        x_cur, y_cur, psi_cur, v_cur = 0.0, 0.0, 0.0, v0
-        for k in range(future_steps):
-            dt = 0.2
-            v_cur = max(0.0, v_cur + acc * dt)
-            psi_cur += yaw_rate * dt
-            # Smooth lateral displacement capped at one lane width (~3.6m)
-            vy_step = lat_v * math.exp(-0.25 * t_fut[k])
-            x_cur += (v_cur * math.cos(psi_cur) - vy_step * math.sin(psi_cur)) * dt
-            y_cur += (v_cur * math.sin(psi_cur) + vy_step * math.cos(psi_cur)) * dt
-            futures[i, k] = [x_cur, y_cur]
-
-    return hists, nbs, maps, futures
 
 
 def export_onnx(
@@ -110,9 +38,9 @@ def export_onnx(
     onnx_path.parent.mkdir(parents=True, exist_ok=True)
     model.eval()
 
-    dummy_hist = torch.randn(4, T_HIST, 6, dtype=torch.float32)
+    dummy_hist = torch.randn(4, T_HIST, HIST_DIM, dtype=torch.float32)
     dummy_nb = torch.randn(4, N_NEIGHBORS, 6, dtype=torch.float32)
-    dummy_map = torch.randn(4, P_LANES, S_LANE_PTS, 4, dtype=torch.float32)
+    dummy_map = torch.randn(4, P_LANES, S_LANE_PTS, MAP_DIM, dtype=torch.float32)
 
     torch.onnx.export(
         model,
@@ -156,7 +84,7 @@ def export_onnx(
 
     size_mb = onnx_path.stat().st_size / (1024.0 * 1024.0)
     report = {
-        "onnx_path": str(onnx_path),
+        "onnx_path": onnx_path.name,
         "model_size_mb": round(size_mb, 3),
         "max_abs_diff_logits": max_diff_logits,
         "max_abs_diff_trajectories": max_diff_traj,
@@ -169,36 +97,55 @@ def export_onnx(
     return report
 
 
+def _loader(arrays: tuple[np.ndarray, ...], batch_size: int, shuffle: bool) -> DataLoader:
+    ds = TensorDataset(*(torch.from_numpy(a) for a in arrays))
+    return DataLoader(ds, batch_size=batch_size, shuffle=shuffle)
+
+
+@torch.no_grad()
+def _validate(model: MotionTransformerMTR, loader: DataLoader) -> dict[str, float]:
+    """minADE@6 and most-likely-mode ADE on held-out random scenes."""
+    model.eval()
+    min_ade, top1_ade, n = 0.0, 0.0, 0
+    for bh, bn, bm, bf in loader:
+        logits, traj, _ = model(bh, bn, bm)
+        ade = torch.linalg.norm(traj - bf[:, None], dim=-1).mean(dim=-1)
+        min_ade += float(ade.min(dim=1).values.sum())
+        top1_ade += float(ade[torch.arange(len(bh)), logits.argmax(dim=1)].sum())
+        n += len(bh)
+    model.train()
+    return {"minADE_6": min_ade / n, "top1_ADE": top1_ade / n}
+
+
 def train_and_export(
-    epochs: int = 18,
-    n_samples: int = 2400,
-    batch_size: int = 64,
-    lr: float = 2.5e-3,
+    epochs: int = 36,
+    n_scenes: int = 2400,
+    batch_size: int = 256,
+    lr: float = 3e-3,
     onnx_path: Path = DEFAULT_ONNX_PATH,
     pt_path: Path = DEFAULT_PT_PATH,
     report_path: Path = DEFAULT_REPORT_PATH,
     seed: int = 42,
 ) -> dict:
-    """Train MotionTransformerMTR on CPU and export verified ONNX weights."""
+    """Train on random scenes, keep the best epoch on held-out random scenes, and export ONNX.
+
+    The four named app scenes are not used for training or for picking the best epoch.
+    """
     torch.manual_seed(seed)
-    hists, nbs, maps, futures = build_training_dataset(n_samples=n_samples, seed=seed)
-    ds = TensorDataset(
-        torch.from_numpy(hists),
-        torch.from_numpy(nbs),
-        torch.from_numpy(maps),
-        torch.from_numpy(futures),
-    )
-    loader = DataLoader(ds, batch_size=batch_size, shuffle=True)
+    train_arrays = build_training_dataset(n_scenes, seed=seed * 1_000_000)
+    val_arrays = build_training_dataset(max(8, min(160, n_scenes // 10)), seed=(seed + 1) * 1_000_000)
+    train_loader = _loader(train_arrays, batch_size, shuffle=True)
+    val_loader = _loader(val_arrays, 512, shuffle=False)
 
     model = MotionTransformerMTR(d_model=64, num_modes=6, future_steps=25, num_heads=4)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
 
-    final_loss = 0.0
+    best_score, best_state, best_val = math.inf, copy.deepcopy(model.state_dict()), {}
     model.train()
-    for _ in range(epochs):
+    for epoch in range(epochs):
         epoch_loss = 0.0
-        for bh, bn, bm, bf in loader:
+        for bh, bn, bm, bf in train_loader:
             opt.zero_grad()
             logits, traj, stds = model(bh, bn, bm)
             loss = mtr_gmm_loss(logits, traj, stds, bf)
@@ -207,12 +154,24 @@ def train_and_export(
             opt.step()
             epoch_loss += float(loss.item()) * len(bh)
         sched.step()
-        final_loss = epoch_loss / len(ds)
+        val = _validate(model, val_loader)
+        print(
+            f"epoch {epoch + 1}/{epochs} loss={epoch_loss / len(train_arrays[0]):.4f} "
+            f"val_minADE@6={val['minADE_6']:.3f} val_top1_ADE={val['top1_ADE']:.3f}",
+            flush=True,
+        )
+        # The planner acts on the most likely modes, so score those as well as the best of six
+        score = val["minADE_6"] + val["top1_ADE"]
+        if score < best_score:
+            best_score, best_state, best_val = score, copy.deepcopy(model.state_dict()), val
 
+    model.load_state_dict(best_state)
     pt_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(model.state_dict(), pt_path)
     report = export_onnx(model, onnx_path=onnx_path, report_path=report_path)
-    report["final_train_loss"] = round(final_loss, 4)
+    report["train_samples"] = len(train_arrays[0])
+    report["val_minADE_6"] = round(best_val["minADE_6"], 4)
+    report["val_top1_ADE"] = round(best_val["top1_ADE"], 4)
     report_path.write_text(json.dumps(report, indent=2))
     return report
 

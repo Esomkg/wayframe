@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from collections import deque
+from itertools import combinations
 
 import numpy as np
 from scipy.spatial import cKDTree
 
+from wayframe.perception.tracker import bev_iou_oriented
 from wayframe.schema import AgentClass, OrientedBox3D
+
+EGO_HALF_LENGTH_M = 2.3
+EGO_HALF_WIDTH_M = 0.98
 
 
 def voxel_downsample(points: np.ndarray, voxel_size: float = 0.2) -> np.ndarray:
@@ -189,6 +194,54 @@ def fit_oriented_box_3d(cluster_xyz: np.ndarray) -> OrientedBox3D | None:
     )
 
 
+def _is_oversized(box: OrientedBox3D) -> bool:
+    """Larger than a typical road user, so probably two neighbours merged into one cluster."""
+    return box.length > 7.0 or box.width > 3.0
+
+
+def _enclosing_box(cluster_xyz: np.ndarray) -> OrientedBox3D:
+    """Axis-aligned box around a cluster that fits no known class."""
+    lo, hi = cluster_xyz[:, :3].min(axis=0), cluster_xyz[:, :3].max(axis=0)
+    size = np.maximum(hi - lo, 0.5)
+    mid = 0.5 * (lo + hi)
+    length, width, yaw = float(size[0]), float(size[1]), 0.0
+    if width > length:
+        length, width, yaw = width, length, float(np.pi / 2)
+    return OrientedBox3D(
+        x=round(float(mid[0]), 3), y=round(float(mid[1]), 3), z=round(float(mid[2]), 3),
+        length=round(length, 3), width=round(width, 3), height=round(float(size[2]), 3),
+        yaw=round(yaw, 4), agent_class=AgentClass.VEHICLE, confidence=0.5,
+    )
+
+
+def boxes_from_cluster(
+    cluster_xyz: np.ndarray, split_radii: tuple[float, ...] = (0.9, 0.8, 0.7), min_part_points: int = 10
+) -> list[OrientedBox3D]:
+    """Fit boxes to a cluster, separating agents that stand close together.
+
+    A cluster that is too large, or matches no class, is re-clustered with a tighter radius. If it
+    cannot be separated it is still reported: an obstacle of unknown shape must reach the planner.
+    """
+    whole = fit_oriented_box_3d(cluster_xyz)
+    if whole is not None and not _is_oversized(whole):
+        return [whole]
+    for radius in split_radii:
+        parts = euclidean_cluster_3d(cluster_xyz, radius=radius, min_points=min_part_points)
+        if len(parts) < 2 or sum(len(p) for p in parts) < 0.85 * len(cluster_xyz):
+            continue
+        fitted = [b for p in parts if (b := fit_oriented_box_3d(p)) is not None and not _is_oversized(b)]
+        # Fragments of one large vehicle overlap each other; separate agents do not
+        if len(fitted) == len(parts) and not any(
+            bev_iou_oriented(a, b) > 0.0 for a, b in combinations(fitted, 2)
+        ):
+            return fitted
+    if whole is not None:
+        return [whole]
+    if float(np.ptp(cluster_xyz[:, 2])) < 0.45:
+        return []
+    return [_enclosing_box(cluster_xyz)]
+
+
 def run_lidar_perception(
     points: np.ndarray,
     voxel_size: float = 0.2,
@@ -204,9 +257,11 @@ def run_lidar_perception(
     ground_mask, _, _ = ransac_ground_segmentation(down, seed=seed)
     non_ground = down[~ground_mask]
 
-    # Filter out ego roof/hood points and far-field environment clutter (> 65m or > 3.6m high)
+    # Filter out returns from the ego body and far-field clutter (> 65m or > 3.6m high). Only the
+    # body itself is cut out: a wider hole would hide a pedestrian standing next to the car.
     dist_xy = np.hypot(non_ground[:, 0], non_ground[:, 1])
-    keep = (dist_xy > 2.2) & (dist_xy < 65.0) & (non_ground[:, 2] < 3.6) & (non_ground[:, 2] > -0.3)
+    on_ego = (np.abs(non_ground[:, 0]) < EGO_HALF_LENGTH_M) & (np.abs(non_ground[:, 1]) < EGO_HALF_WIDTH_M)
+    keep = ~on_ego & (dist_xy < 65.0) & (non_ground[:, 2] < 3.6) & (non_ground[:, 2] > -0.3)
     # Exclude static building facades if semantic label col (col 4) indicates environment=4
     if non_ground.shape[1] >= 5:
         keep &= np.round(non_ground[:, 4]) != 4
@@ -217,7 +272,5 @@ def run_lidar_perception(
     )
     boxes: list[OrientedBox3D] = []
     for cl in clusters:
-        box = fit_oriented_box_3d(cl)
-        if box is not None:
-            boxes.append(box)
+        boxes.extend(boxes_from_cluster(cl))
     return boxes, ground_mask

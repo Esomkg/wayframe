@@ -20,7 +20,7 @@ def test_counterfactual_obstacle_triggers_safe_replan() -> None:
     forecasts = forecaster.forecast_scene_frame(scene, frame_idx=16, extra_agents=extra)
     boxes = list(scene.frames[16].tracked_boxes) + extra
     plan, candidates = plan_ego_trajectory(scene.frames[16].ego_pose, forecasts, boxes)
-    assert len(candidates) == 20
+    assert len(candidates) == 108  # 9 lateral offsets x 12 speed profiles
     assert plan.is_safe is True
     assert plan.action in ("nudge_left", "nudge_right", "yield", "emergency_brake", "cruise")
     assert plan.min_clearance_m > 0.0

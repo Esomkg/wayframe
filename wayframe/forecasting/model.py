@@ -6,6 +6,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from wayframe.forecasting.features import HIST_DIM, MAP_DIM
+
 
 class PolylineSubgraph(nn.Module):
     """VectorNet-style polyline subgraph encoder with residual max-pool aggregation."""
@@ -35,9 +37,9 @@ class MotionTransformerMTR(nn.Module):
     """Compact Waymo MTR-inspired multi-modal motion forecaster (ONNX-exportable).
 
     Inputs (agent-centric canonical frame):
-      - agent_hist:    (B, T_hist=10, 6)  [x, y, vx, vy, cos_yaw, sin_yaw]
+      - agent_hist:    (B, T_hist=10, 7)  [x, y, vx, vy, cos_yaw, sin_yaw, class_norm]
       - neighbors:     (B, N_nb=8, 6)     [dx, dy, dvx, dvy, class_norm, valid]
-      - map_polylines: (B, P_lanes=8, S=10, 4) [x0, y0, dx, dy]
+      - map_polylines: (B, P_lanes=8, S=10, 6) [x0, y0, dx, dy, is_turn, is_side]
 
     Outputs:
       - mode_logits:   (B, K=6)
@@ -58,7 +60,7 @@ class MotionTransformerMTR(nn.Module):
         self.future_steps = future_steps
 
         self.hist_enc = nn.Sequential(
-            nn.Linear(6, d_model),
+            nn.Linear(HIST_DIM, d_model),
             nn.LayerNorm(d_model),
             nn.GELU(),
         )
@@ -71,7 +73,7 @@ class MotionTransformerMTR(nn.Module):
             nn.LayerNorm(d_model),
             nn.GELU(),
         )
-        self.map_enc = PolylineSubgraph(in_dim=4, hidden_dim=d_model)
+        self.map_enc = PolylineSubgraph(in_dim=MAP_DIM, hidden_dim=d_model)
 
         # Agent-to-Scene (map + neighbors) cross-attention
         self.scene_attn = nn.MultiheadAttention(d_model, num_heads=num_heads, batch_first=True)

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import torch
 
+from wayframe.forecasting.features import HIST_DIM, MAP_DIM
 from wayframe.forecasting.model import MotionTransformerMTR, mtr_gmm_loss
 from wayframe.forecasting.runtime import ONNXMotionForecaster
 from wayframe.forecasting.train import DEFAULT_ONNX_PATH, export_onnx
@@ -14,9 +15,9 @@ from wayframe.perception.scenes import get_scene
 
 def test_mtr_forward_shapes_and_loss() -> None:
     model = MotionTransformerMTR(d_model=32, num_modes=6, future_steps=25, num_heads=4)
-    hist = torch.randn(3, 10, 6)
+    hist = torch.randn(3, 10, HIST_DIM)
     nb = torch.randn(3, 8, 6)
-    mp = torch.randn(3, 8, 10, 4)
+    mp = torch.randn(3, 8, 10, MAP_DIM)
     gt = torch.randn(3, 25, 2)
 
     logits, trajs, stds = model(hist, nb, mp)
