@@ -93,6 +93,15 @@ def _lane(lane_id: str, xs: np.ndarray, ys: np.ndarray, kind: str = "driving") -
     return LanePolyline(lane_id=lane_id, lane_type=kind, points=pts)
 
 
+def _turn_lane(
+    lane_id: str, x0: float, y0: float, heading: float, radius: float, lead_in: float, sweep: float
+) -> LanePolyline:
+    """Map lane covering the arc of `_turn` with the same arguments."""
+    path = _turn(x0, y0, heading, 1.0, 0.0, radius, lead_in, sweep)
+    pts = np.array([path(lead_in + s)[:2] for s in np.linspace(0.0, radius * abs(sweep), 18)])
+    return _lane(lane_id, pts[:, 0], pts[:, 1], "turn_left" if sweep > 0 else "turn_right")
+
+
 def _make_agent(
     rng: np.random.Generator, idx: int, cls: AgentClass, motion: MotionFn, heading: float
 ) -> AgentFn:
@@ -157,6 +166,15 @@ def random_scenario(rng: np.random.Generator) -> tuple[HDMap, Callable[[float], 
         cls = AgentClass.VEHICLE
         if roll < 0.30:
             motion = _straight(x0, y0, heading, v0, gentle)
+            # Drive straight past a turn lane, so a turn lane alone does not mean a turn
+            if not highway and rng.random() < 0.4:
+                sweep = float(rng.choice([-1.0, 1.0]) * rng.uniform(0.9, math.pi / 2))
+                lanes.append(
+                    _turn_lane(
+                        f"turn-{i}", x0, centres[lane], heading,
+                        float(rng.uniform(6.0, 16.0)), float(rng.uniform(0.0, 20.0)), sweep,
+                    )
+                )
         elif roll < 0.40:
             motion = _straight(x0, y0, heading, v0, float(rng.uniform(-4.0, -1.0)))
         elif roll < 0.56:
@@ -165,11 +183,16 @@ def random_scenario(rng: np.random.Generator) -> tuple[HDMap, Callable[[float], 
                 x0, y0, direction, v0, gentle, shift, float(rng.uniform(0.7, 2.0)), float(rng.uniform(-1.0, 4.0))
             )
         elif roll < 0.70 and not highway:
-            sweep = float(rng.choice([-1.0, 1.0]) * rng.uniform(0.6, math.pi / 2))
+            sweep = float(rng.choice([-1.0, 1.0]) * rng.uniform(0.9, math.pi / 2))
+            radius, lead_in = float(rng.uniform(6.0, 16.0)), float(rng.uniform(0.0, 20.0))
             motion = _turn(
-                x0, y0, heading, float(rng.uniform(3.0, 9.0)), gentle,
-                float(rng.uniform(6.0, 16.0)), float(rng.uniform(0.0, 20.0)), sweep,
+                x0, y0, heading, float(rng.uniform(3.0, 9.0)), float(rng.uniform(-0.8, 0.5)),
+                radius, lead_in, sweep,
             )
+            # Most turns have a mapped turn lane. Some do not, so motion must still count
+            turn_lane = _turn_lane(f"turn-{i}", x0, centres[lane], heading, radius, lead_in, sweep)
+            if rng.random() < 0.8:
+                lanes.append(turn_lane)
         elif roll < 0.78 and not highway:
             heading = float(rng.choice([-1.0, 1.0])) * math.pi / 2
             motion = _straight(cross_x, -math.copysign(rng.uniform(5.0, 30.0), heading), heading, v0, gentle)

@@ -7,6 +7,7 @@ import math
 
 import numpy as np
 
+from wayframe.forecasting.features import extract_agent_features
 from wayframe.perception.lidar import run_lidar_perception
 from wayframe.perception.scenes import (
     _sample_box_lidar,
@@ -93,3 +94,25 @@ def test_planner_brakes_for_blocked_road_and_ignores_clear_one() -> None:
 def test_footprint_turns_with_the_predicted_path() -> None:
     path = np.array([[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [2.0, 1.01]])
     assert np.allclose(_path_yaws(path, (0.0, 0.0), 0.0), [0.0, 0.0, math.pi / 2, math.pi / 2])
+
+
+def test_scene_agents_move_believably() -> None:
+    """Agents must travel the way they face, and never change velocity in a single jump."""
+    for scene_id in generate_urban_scenes():
+        frames = [scene_ground_truth(scene_id, k * 0.1) for k in range(90)]
+        for path in zip(*frames):
+            vel = [((b.x - a.x) / 0.1, (b.y - a.y) / 0.1) for a, b in itertools.pairwise(path)]
+            for (vx, vy), box in zip(vel, path):
+                if math.hypot(vx, vy) > 0.5:
+                    off = (math.atan2(vy, vx) - box.yaw + math.pi) % (2 * math.pi) - math.pi
+                    assert abs(off) < math.radians(12), (scene_id, box.track_id)
+            for (ax, ay), (bx, by) in itertools.pairwise(vel):
+                assert math.hypot(bx - ax, by - ay) < 2.0, (scene_id, path[0].track_id)
+
+
+def test_turn_lanes_reach_the_forecaster() -> None:
+    scene = generate_urban_scenes()["sf-market-intersection"]
+    car = _box(21.0, 5.4, vx=-6.0, track_id="car")
+    _, _, lanes = extract_agent_features(car, [car], [car], scene.hd_map)
+    assert lanes[..., 4].any()
+    assert not lanes[..., 4].all()

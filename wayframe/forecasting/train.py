@@ -13,7 +13,14 @@ import onnxruntime as ort
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
-from wayframe.forecasting.features import N_NEIGHBORS, P_LANES, S_LANE_PTS, T_HIST
+from wayframe.forecasting.features import (
+    HIST_DIM,
+    MAP_DIM,
+    N_NEIGHBORS,
+    P_LANES,
+    S_LANE_PTS,
+    T_HIST,
+)
 from wayframe.forecasting.model import MotionTransformerMTR, mtr_gmm_loss
 from wayframe.forecasting.procedural import build_training_dataset
 from wayframe.forecasting.runtime import DEFAULT_ARTIFACT_DIR, DEFAULT_ONNX_PATH
@@ -31,9 +38,9 @@ def export_onnx(
     onnx_path.parent.mkdir(parents=True, exist_ok=True)
     model.eval()
 
-    dummy_hist = torch.randn(4, T_HIST, 6, dtype=torch.float32)
+    dummy_hist = torch.randn(4, T_HIST, HIST_DIM, dtype=torch.float32)
     dummy_nb = torch.randn(4, N_NEIGHBORS, 6, dtype=torch.float32)
-    dummy_map = torch.randn(4, P_LANES, S_LANE_PTS, 4, dtype=torch.float32)
+    dummy_map = torch.randn(4, P_LANES, S_LANE_PTS, MAP_DIM, dtype=torch.float32)
 
     torch.onnx.export(
         model,

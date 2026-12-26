@@ -108,6 +108,9 @@ class PlannerConfig:
     speed_profiles: tuple[tuple[float, float], ...] = (
         (1.0, 4.0), (1.25, 4.0), (0.8, 4.0), (0.6, 4.0), (0.4, 4.0), (0.2, 4.0), (0.0, 4.0), (0.0, 8.2),
     )
+    # Slow, then go: (braking in m/s^2, seconds of braking) before returning to current speed, to
+    # let someone cross without stopping
+    slow_then_go: tuple[tuple[float, float], ...] = ((2.5, 0.8), (4.0, 0.8), (4.0, 1.4), (6.0, 1.0))
     min_mode_probability: float = 0.04
     kinematic_weight: float = 0.5
     lane_settle_s: float = 1.0
@@ -122,10 +125,11 @@ DEFAULT_CONFIG = PlannerConfig()
 
 
 def _ego_rollout(
-    v0: float, scale: float, decel: float, lat_off: float, n_steps: int, dt: float
+    v0: float, scale: float, decel: float, lat_off: float, n_steps: int, dt: float, brake_s: float = 0.0
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """Return (x, y, speed, max_jerk) for one candidate.
 
+    With `brake_s` set, the car first brakes at `decel` for that long, then heads for its target speed.
     The lateral move follows distance travelled, so a car that stops also stops moving sideways.
     """
     target_v = v0 * scale
@@ -134,7 +138,8 @@ def _ego_rollout(
     v_cur = v0
     xs, ys, vs = np.empty(n_steps), np.empty(n_steps), np.empty(n_steps)
     for k in range(n_steps):
-        acc = max(-decel, min(2.5, (target_v - v_cur) / dt))
+        braking = (k + 1) * dt <= brake_s + 1e-6
+        acc = -decel if braking else max(-decel, min(2.5, (target_v - v_cur) / dt))
         max_jerk = max(max_jerk, abs(acc - prev_acc) / dt)
         prev_acc = acc
         v_next = max(0.0, v_cur + acc * dt)
@@ -221,10 +226,12 @@ def plan_ego_trajectory(
     margin = cfg.margin_m + cfg.margin_growth_mps * times
     decay = np.exp(-times / cfg.risk_decay_s)
 
+    profiles = [(scale, decel, 0.0) for scale, decel in cfg.speed_profiles]
+    profiles += [(1.0, decel, brake_s) for decel, brake_s in cfg.slow_then_go]
     candidates: list[PlannedTrajectory] = []
     for lat_off in cfg.lateral_offsets:
-        for scale, decel in cfg.speed_profiles:
-            xs, ys, vs, max_jerk = _ego_rollout(v0, scale, decel, lat_off, n_steps, dt_s)
+        for scale, decel, brake_s in profiles:
+            xs, ys, vs, max_jerk = _ego_rollout(v0, scale, decel, lat_off, n_steps, dt_s, brake_s)
             risk, min_clearance, min_ttc = 0.0, 50.0, 10.0
             if hazards is not None:
                 clearance = hazards.clearance(xs, ys, (ego_half_length_m, ego_half_width_m))
@@ -240,11 +247,12 @@ def plan_ego_trajectory(
                     k = int(np.nonzero((clearance <= 0.0).any(axis=0))[0][0])
                     risk += 0.02 * float(vs[k])
 
-            action = _action_name(lat_off, scale, decel)
+            action = "yield" if brake_s and abs(lat_off) <= 0.5 else _action_name(lat_off, scale, decel)
             cost = (
                 cfg.risk_weight * risk
                 + 2.2 * abs(lat_off)
                 + 1.6 * abs(v0 * (1.0 - scale))
+                + 0.8 * decel * brake_s
                 + 0.05 * max_jerk
                 + (8.0 if action == "emergency_brake" else 0.0)
             )

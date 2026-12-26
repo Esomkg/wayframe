@@ -175,7 +175,7 @@ def build_scene(
 
         # Downsample point cloud slightly for fast JSON/WebGL transport (~1.8k pts/frame)
         stride_idx = np.linspace(0, len(cloud) - 1, min(len(cloud), 1850), dtype=int)
-        pts_list = [[round(float(v), 2) for v in row] for row in cloud[stride_idx]]
+        pts_list = np.round(cloud[stride_idx].astype(np.float64), 2).tolist()
 
         frames.append(
             SceneFrame(
@@ -200,13 +200,26 @@ def build_scene(
     )
 
 
+def _left_turn_pose(travelled: float, speed: float) -> tuple[float, float, float, float]:
+    """Pose of the SF left-turner after `travelled` metres: wb lane, then the turn arc, then sb-main."""
+    start_x, lane_y, arc_x, radius = 32.0, 5.4, 23.4, 7.4
+    approach, arc_len = start_x - arc_x, radius * math.pi / 2
+    if travelled <= approach:
+        return start_x - travelled, lane_y, math.pi, speed
+    if travelled <= approach + arc_len:
+        ang = (travelled - approach) / radius
+        x, y = arc_x - radius * math.sin(ang), lane_y - radius * (1.0 - math.cos(ang))
+        return x, y, math.pi + ang, speed
+    return arc_x - radius, lane_y - radius - (travelled - approach - arc_len), 1.5 * math.pi, speed
+
+
 def _scene_sf_intersection() -> DrivingScene:
     hd_map = HDMap(
         lanes=[
             LanePolyline(lane_id="eb-right", lane_type="driving", points=_line_points(-40, -1.8, 60, -1.8)),
             LanePolyline(lane_id="eb-left", lane_type="driving", points=_line_points(-40, 1.8, 60, 1.8)),
             LanePolyline(lane_id="wb-right", lane_type="driving", points=_line_points(60, 5.4, -40, 5.4)),
-            LanePolyline(lane_id="wb-left-turn", lane_type="turn_left", points=_arc_points(18, -2.0, 7.4, math.pi / 2, math.pi)),
+            LanePolyline(lane_id="wb-left-turn", lane_type="turn_left", points=_arc_points(23.4, -2.0, 7.4, math.pi / 2, math.pi)),
             LanePolyline(lane_id="nb-main", lane_type="driving", points=_line_points(20, -35, 20, 35)),
             LanePolyline(lane_id="sb-main", lane_type="driving", points=_line_points(16, 35, 16, -35)),
             LanePolyline(lane_id="eb-bike", lane_type="bike", points=_line_points(-40, -4.4, 60, -4.4), speed_limit_mps=7.0),
@@ -223,13 +236,8 @@ def _scene_sf_intersection() -> DrivingScene:
             x=round(t * 7.2, 3), y=-1.8, z=0.85, length=4.6, width=1.95, height=1.65,
             yaw=0.0, vx=7.2, vy=0.0, agent_class=AgentClass.EGO, track_id="ego",
         )
-        # Unprotected left-turning oncoming SUV
-        turn_prog = min(1.0, t / 3.8)
-        ang = math.pi * 0.5 + turn_prog * (math.pi * 0.45)
-        suv_x = 18.0 + 7.8 * math.cos(ang) + (1.0 - turn_prog) * 14.0
-        suv_y = -2.0 + 7.8 * math.sin(ang)
-        if t > 3.8:  # Turn complete: drive on down the side street instead of stopping dead
-            suv_y -= 2.9 * (t - 3.8)
+        # Unprotected left-turning oncoming SUV: follows the wb-left-turn lane onto sb-main
+        suv_x, suv_y, suv_yaw, suv_v = _left_turn_pose(6.6 * t - 0.2 * t * t, 6.6 - 0.4 * t)
         agents = [
             OrientedBox3D(
                 x=round(15.0 + t * 8.1, 3), y=-1.8, z=0.78, length=4.5, width=1.9, height=1.5,
@@ -237,7 +245,8 @@ def _scene_sf_intersection() -> DrivingScene:
             ),
             OrientedBox3D(
                 x=round(suv_x, 3), y=round(suv_y, 3), z=0.9, length=4.8, width=2.05, height=1.8,
-                yaw=round(ang + math.pi / 2, 4), vx=-5.2, vy=-2.8, agent_class=AgentClass.VEHICLE, track_id="gt-left-turn",
+                yaw=round(suv_yaw, 4), vx=round(suv_v * math.cos(suv_yaw), 3), vy=round(suv_v * math.sin(suv_yaw), 3),
+                agent_class=AgentClass.VEHICLE, track_id="gt-left-turn",
             ),
             OrientedBox3D(
                 x=round(8.0 + t * 4.6, 3), y=-4.4, z=0.85, length=1.8, width=0.7, height=1.6,

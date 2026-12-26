@@ -17,7 +17,7 @@ THRESHOLDS = {
     "collision_rate_max": 0.0,
     # Five fixed cases can pass by luck, so also cap collisions across every scene frame. This is
     # a ceiling to stop regressions, not a safe level: lower it as the planner improves.
-    "all_frames_collision_rate_max": 0.15,
+    "all_frames_collision_rate_max": 0.10,
 }
 
 

@@ -12,6 +12,8 @@ T_HIST = 10
 N_NEIGHBORS = 8
 P_LANES = 8
 S_LANE_PTS = 10
+HIST_DIM = 7  # x, y, vx, vy, cos_yaw, sin_yaw, agent class
+MAP_DIM = 6  # x0, y0, dx, dy, is_turn_lane, is_bike_or_shoulder
 
 _CLASS_NORM = {
     AgentClass.VEHICLE: 0.25,
@@ -55,15 +57,16 @@ def extract_agent_features(
     yaw = agent_heading(target)
     cos_y, sin_y = math.cos(yaw), math.sin(yaw)
 
-    # 1. Agent history (T_HIST, 6)
-    hist_arr = np.zeros((T_HIST, 6), dtype=np.float32)
+    # 1. Agent history (T_HIST, HIST_DIM)
+    hist_arr = np.zeros((T_HIST, HIST_DIM), dtype=np.float32)
     padded = ([history[0]] * max(0, T_HIST - len(history)) + history)[-T_HIST:] if history else [target] * T_HIST
+    cls = _CLASS_NORM.get(target.agent_class, 0.25)
     for i, b in enumerate(padded):
         lx, ly = _world_to_agent(b.x, b.y, ox, oy, cos_y, sin_y)
         lvx = b.vx * cos_y + b.vy * sin_y
         lvy = -b.vx * sin_y + b.vy * cos_y
         dyaw = b.yaw - yaw
-        hist_arr[i] = [lx, ly, lvx, lvy, math.cos(dyaw), math.sin(dyaw)]
+        hist_arr[i] = [lx, ly, lvx, lvy, math.cos(dyaw), math.sin(dyaw), cls]
 
     # 2. Nearest neighbors (N_NEIGHBORS, 6)
     nb_arr = np.zeros((N_NEIGHBORS, 6), dtype=np.float32)
@@ -75,8 +78,8 @@ def extract_agent_features(
         lvy = -nb.vx * sin_y + nb.vy * cos_y
         nb_arr[i] = [lx, ly, lvx, lvy, _CLASS_NORM.get(nb.agent_class, 0.25), 1.0]
 
-    # 3. Nearest HD map lane polylines (P_LANES, S_LANE_PTS, 4)
-    map_arr = np.zeros((P_LANES, S_LANE_PTS, 4), dtype=np.float32)
+    # 3. Nearest HD map lane polylines (P_LANES, S_LANE_PTS, MAP_DIM)
+    map_arr = np.zeros((P_LANES, S_LANE_PTS, MAP_DIM), dtype=np.float32)
     ego_x, ego_y = ego_offset
     ranked_lanes = []
     for lane in hd_map.lanes:
@@ -84,17 +87,19 @@ def extract_agent_features(
             continue
         pts_local = [(p[0] - ego_x, p[1] - ego_y) for p in lane.points]
         min_d = min(math.hypot(px - ox, py - oy) for px, py in pts_local)
-        ranked_lanes.append((min_d, pts_local))
+        is_turn = float(lane.lane_type in ("turn_left", "turn_right"))
+        is_side = float(lane.lane_type in ("bike", "shoulder"))
+        ranked_lanes.append((min_d, pts_local, is_turn, is_side))
     ranked_lanes.sort(key=lambda item: item[0])
 
-    for p_idx, (_, pts_local) in enumerate(ranked_lanes[:P_LANES]):
+    for p_idx, (_, pts_local, is_turn, is_side) in enumerate(ranked_lanes[:P_LANES]):
         n_src = len(pts_local)
         sample_idx = np.linspace(0, n_src - 1, S_LANE_PTS + 1, dtype=int)
         sampled = [pts_local[k] for k in sample_idx]
         for s_idx in range(S_LANE_PTS):
             x0, y0 = _world_to_agent(sampled[s_idx][0], sampled[s_idx][1], ox, oy, cos_y, sin_y)
             x1, y1 = _world_to_agent(sampled[s_idx + 1][0], sampled[s_idx + 1][1], ox, oy, cos_y, sin_y)
-            map_arr[p_idx, s_idx] = [x0, y0, x1 - x0, y1 - y0]
+            map_arr[p_idx, s_idx] = [x0, y0, x1 - x0, y1 - y0, is_turn, is_side]
 
     return hist_arr, nb_arr, map_arr
 
