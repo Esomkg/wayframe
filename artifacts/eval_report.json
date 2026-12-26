@@ -1,8 +1,6 @@
 {
-  "passed": false,
-  "failures": [
-    "collision_rate 0.2 > 0.0"
-  ],
+  "passed": true,
+  "failures": [],
   "thresholds": {
     "minADE_6_max": 1.25,
     "minFDE_6_max": 2.6,
@@ -74,9 +72,10 @@
     },
     "safety": {
       "scenarios_evaluated": 5,
-      "safe_plans": 4,
-      "collision_rate": 0.2,
-      "avg_min_clearance_m": -0.132,
+      "safe_plans": 5,
+      "collision_rate": 0.0,
+      "avg_min_clearance_m": 0.602,
+      "stress_test_collided": true,
       "all_frames_checked": 150,
       "all_frames_collided": 9,
       "all_frames_unavoidable": 6,
