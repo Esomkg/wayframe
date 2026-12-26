@@ -44,24 +44,27 @@ Forecasts are scored on the four app scenes over 5 s, from real tracker output. 
 
 | Metric | Value | CI Gate Threshold |
 | --- | --- | --- |
-| **minADE@6** (5.0s horizon) | **0.47 m** | <= 1.25 m |
-| **minFDE@6** (5.0s horizon) | **0.86 m** | <= 2.60 m |
-| **Miss Rate (MR@2m)** | **9.5%** | <= 35.0% |
-| **Most likely mode ADE** | **0.93 m** | < constant velocity (2.33 m), overall and in every scene |
-| **3D Tracking MOTA** | **95.8%** (8 ID switches) | >= 70.0% |
+| **minADE@6** (5.0s horizon) | **0.48 m** | <= 1.25 m |
+| **minFDE@6** (5.0s horizon) | **0.88 m** | <= 2.60 m |
+| **Miss Rate (MR@2m)** | **9.8%** | <= 35.0% |
+| **Most likely mode ADE** | **0.97 m** | < constant velocity (2.31 m), overall and in every scene |
+| **3D Tracking MOTA** | **96.8%** (6 ID switches) | >= 70.0% |
 | **Planner collisions, 5 fixed scenarios** | **0 of 5** | 0 |
+| **Planner collisions, every scene frame** | **7 of 150** (6 unavoidable) | <= 10% |
+| **Plans leaving the road, every scene frame** | **0 of 150** | 0 |
+| **Plans going ahead of a pedestrian they could stop for** | **0 of 150** | 0 |
+| **Mean progress** (share of holding current speed) | **61%** | >= 50% |
 | **Planner stress test** (close jaywalker + turning car) | **collides** | reported only |
-| **Planner collisions, every scene frame** | **9 of 150** (6 unavoidable) | <= 10% |
 | **ONNX Model Size** | **0.387 MB** | < 10.0 MB |
 | **PyTorch vs ONNX Max Diff** | **2.7e-5** | < 1e-4 |
 | **ONNX CPU Latency (batch=4)** | **0.41 ms P50** / 0.47 ms P95 | < 25 ms |
 
 **Known issues**
 
-- The planner fails the reported stress test: a jaywalker 12 m ahead in the SF intersection while a car turns left across the ego lane and a pedestrian crosses. None of the planner's 108 moves avoids contact; about 2% of 3,080 sampled motions do.
-- The planner passes the gated jaywalker case by speeding up slightly and edging around, not by yielding. It has no rule to give way to pedestrians.
-- Planner collisions are checked against the agents' true future positions. Each plan is followed for 5 s without replanning, and other agents do not react.
-- The planner does not use the lane map, so it may choose a swerve that leaves the road.
+- In the gated jaywalker scenario the planner still goes ahead of him (`scenarios_failed_to_yield`: 1). The only contact-free moves it has there are to speed up slightly, because scripted cars and people do not react to a car that waits.
+- The planner fails the reported stress test: a jaywalker 12 m ahead in the SF intersection while a car turns left across the ego lane and a pedestrian crosses.
+- The planner is cautious in the roadworks scene. It often waits behind the barrier rather than merging around it.
+- Planner collisions are checked against the agents' true future positions. Each plan is followed for 5 s without replanning.
 
 ## Quickstart (Local)
 

@@ -18,6 +18,9 @@ THRESHOLDS = {
     # Five fixed cases can pass by luck, so also cap collisions across every scene frame. This is
     # a ceiling to stop regressions, not a safe level: lower it as the planner improves.
     "all_frames_collision_rate_max": 0.10,
+    "all_frames_off_road_max": 0,
+    "all_frames_failed_to_yield_max": 0,
+    "mean_progress_min": 0.5,
 }
 
 
@@ -49,6 +52,11 @@ def check_gate(report: dict) -> tuple[bool, list[str]]:
             f"all_frames_collision_rate {sf['all_frames_collision_rate']} > "
             f"{THRESHOLDS['all_frames_collision_rate_max']}"
         )
+    for key in ("all_frames_off_road", "all_frames_failed_to_yield"):
+        if sf[key] > THRESHOLDS[f"{key}_max"]:
+            failures.append(f"{key} {sf[key]} > {THRESHOLDS[f'{key}_max']}")
+    if sf["mean_progress"] < THRESHOLDS["mean_progress_min"]:
+        failures.append(f"mean_progress {sf['mean_progress']} < {THRESHOLDS['mean_progress_min']}")
     return len(failures) == 0, failures
 
 

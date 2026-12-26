@@ -57,7 +57,13 @@ def test_forecaster_beats_constant_velocity_in_every_scene() -> None:
     report = {
         "forecasting": fc,
         "tracking": {"mota": 1.0},
-        "safety": {"collision_rate": 0.0, "all_frames_collision_rate": 0.0},
+        "safety": {
+            "collision_rate": 0.0,
+            "all_frames_collision_rate": 0.0,
+            "all_frames_off_road": 0,
+            "all_frames_failed_to_yield": 0,
+            "mean_progress": 1.0,
+        },
     }
     assert check_gate(report) == (True, [])
     worse = copy.deepcopy(report)
