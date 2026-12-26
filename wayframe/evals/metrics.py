@@ -166,17 +166,20 @@ def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str
     """Check planned ego paths against the agents' true future positions.
 
     `collision_rate` (gated) covers five fixed scenarios, three with an injected hazard.
-    `all_frames_*` (reported, not gated) repeats the check from every frame of every scene, leaving
-    out frames where the scripted ego already overlaps an agent and no plan could avoid contact.
+    `all_frames_collision_rate` (gated) repeats the check from every frame of every scene, leaving
+    out frames where the scripted ego already overlaps an agent. `all_frames_unavoidable` counts
+    the collisions where every trajectory the planner could have chosen also made contact.
     Each plan is followed for 5 s without replanning, and other agents do not react to it.
     """
     forecaster = ONNXMotionForecaster(onnx_path)
     scenes = generate_urban_scenes()
 
-    def plan_for(scene: DrivingScene, idx: int, injected: list[OrientedBox3D]) -> PlannedTrajectory:
+    def plan_for(
+        scene: DrivingScene, idx: int, injected: list[OrientedBox3D]
+    ) -> tuple[PlannedTrajectory, list[PlannedTrajectory]]:
         frame = scene.frames[idx]
         forecasts = forecaster.forecast_scene_frame(scene, idx, extra_agents=injected)
-        return plan_ego_trajectory(frame.ego_pose, forecasts, list(frame.tracked_boxes) + injected)[0]
+        return plan_ego_trajectory(frame.ego_pose, forecasts, list(frame.tracked_boxes) + injected)
 
     scenarios = [
         ("sf-market-intersection", 14, None),
@@ -201,11 +204,11 @@ def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str
     min_clearances = []
     for scene_id, frame_idx, obs in scenarios:
         injected = [obstacle_to_box(obs)] if obs is not None else []
-        plan = plan_for(scenes[scene_id], frame_idx, injected)
+        plan, _ = plan_for(scenes[scene_id], frame_idx, injected)
         safe_count += not _plan_collides(scenes[scene_id], frame_idx, plan, injected)
         min_clearances.append(plan.min_clearance_m)
 
-    checked = collided = 0
+    checked = collided = unavoidable = 0
     for scene in scenes.values():
         for idx, frame in enumerate(scene.frames):
             here = frame.ego_pose.model_copy(update={"x": 0.0, "y": 0.0})
@@ -213,7 +216,10 @@ def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str
             if any(bev_iou_oriented(here, b) > 0.0 for b in now):
                 continue
             checked += 1
-            collided += _plan_collides(scene, idx, plan_for(scene, idx, []), [])
+            plan, candidates = plan_for(scene, idx, [])
+            if _plan_collides(scene, idx, plan, []):
+                collided += 1
+                unavoidable += all(_plan_collides(scene, idx, c, []) for c in candidates)
 
     return {
         "scenarios_evaluated": len(scenarios),
@@ -222,6 +228,7 @@ def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str
         "avg_min_clearance_m": round(float(np.mean(min_clearances)), 3),
         "all_frames_checked": checked,
         "all_frames_collided": collided,
+        "all_frames_unavoidable": unavoidable,
         "all_frames_collision_rate": round(collided / checked, 4),
     }
 

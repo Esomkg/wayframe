@@ -111,10 +111,10 @@ def _validate(model: MotionTransformerMTR, loader: DataLoader) -> dict[str, floa
 
 
 def train_and_export(
-    epochs: int = 40,
-    n_scenes: int = 800,
-    batch_size: int = 128,
-    lr: float = 2e-3,
+    epochs: int = 36,
+    n_scenes: int = 2400,
+    batch_size: int = 256,
+    lr: float = 3e-3,
     onnx_path: Path = DEFAULT_ONNX_PATH,
     pt_path: Path = DEFAULT_PT_PATH,
     report_path: Path = DEFAULT_REPORT_PATH,
@@ -126,7 +126,7 @@ def train_and_export(
     """
     torch.manual_seed(seed)
     train_arrays = build_training_dataset(n_scenes, seed=seed * 1_000_000)
-    val_arrays = build_training_dataset(max(8, n_scenes // 10), seed=(seed + 1) * 1_000_000)
+    val_arrays = build_training_dataset(max(8, min(160, n_scenes // 10)), seed=(seed + 1) * 1_000_000)
     train_loader = _loader(train_arrays, batch_size, shuffle=True)
     val_loader = _loader(val_arrays, 512, shuffle=False)
 

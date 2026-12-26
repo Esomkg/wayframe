@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
+
+import numpy as np
 
 from wayframe.schema import (
     AgentClass,
@@ -48,7 +51,7 @@ def _smoothstep(u: float) -> float:
 
 
 def _agent_extents(agent_class: AgentClass) -> tuple[float, float]:
-    """Return (half_length_m, half_width_m) safety footprint for an agent class."""
+    """Return a typical (half_length_m, half_width_m) for an agent class of unknown size."""
     if agent_class == AgentClass.VEHICLE:
         return (2.25, 0.98)
     if agent_class == AgentClass.CYCLIST:
@@ -58,16 +61,141 @@ def _agent_extents(agent_class: AgentClass) -> tuple[float, float]:
     return (0.45, 0.45)
 
 
-def _box_half_extents(box: OrientedBox3D | None, agent_class: AgentClass) -> tuple[float, float]:
-    """Return yaw-projected (half_length_m, half_width_m) safety footprint."""
-    min_hl, min_hw = _agent_extents(agent_class)
-    if box is None:
-        return (min_hl, min_hw)
-    c = abs(math.cos(box.yaw))
-    s = abs(math.sin(box.yaw))
-    proj_hl = 0.5 * (box.length * c + box.width * s)
-    proj_hw = 0.5 * (box.length * s + box.width * c)
-    return (max(min_hl, proj_hl), max(min_hw, proj_hw))
+def _path_yaws(points: np.ndarray, start: tuple[float, float], yaw0: float) -> np.ndarray:
+    """Heading at each step of a predicted path, so the footprint turns with the agent."""
+    steps = np.diff(np.vstack([np.array([start]), points]), axis=0)
+    yaws = np.empty(len(points))
+    yaw = yaw0
+    for k, (dx, dy) in enumerate(steps):
+        if math.hypot(dx, dy) > 0.1:
+            yaw = math.atan2(dy, dx)
+        yaws[k] = yaw
+    return yaws
+
+
+@dataclass
+class _HazardSet:
+    """H predicted agent paths over T steps."""
+
+    weights: np.ndarray  # (H,)
+    half_sizes: np.ndarray  # (H, 2) half length, half width
+    positions: np.ndarray  # (H, T, 2)
+    cos: np.ndarray  # (H, T)
+    sin: np.ndarray  # (H, T)
+
+    def clearance(self, xs: np.ndarray, ys: np.ndarray, ego_half: tuple[float, float]) -> np.ndarray:
+        """Signed gap (H, T) between the ego box and each rotated agent box; <= 0 means contact.
+
+        Uses the separating-axis test, so contact is exact. A positive gap is never overstated.
+        """
+        hl, hw = self.half_sizes[:, :1], self.half_sizes[:, 1:]
+        c, s = np.abs(self.cos), np.abs(self.sin)
+        dx, dy = xs - self.positions[:, :, 0], ys - self.positions[:, :, 1]
+        gap_x = np.abs(dx) - ego_half[0] - (hl * c + hw * s)
+        gap_y = np.abs(dy) - ego_half[1] - (hl * s + hw * c)
+        gap_l = np.abs(dx * self.cos + dy * self.sin) - hl - (ego_half[0] * c + ego_half[1] * s)
+        gap_w = np.abs(dy * self.cos - dx * self.sin) - hw - (ego_half[0] * s + ego_half[1] * c)
+        corner = np.where((gap_x > 0.0) & (gap_y > 0.0), np.hypot(gap_x, gap_y), -np.inf)
+        return np.maximum.reduce([gap_x, gap_y, gap_l, gap_w, corner])
+
+
+@dataclass(frozen=True)
+class PlannerConfig:
+    """Lattice and risk settings, tuned on random scenes and not on the four app scenes."""
+
+    lateral_offsets: tuple[float, ...] = (0.0, 0.9, -0.9, 1.8, -1.8, 2.8, -2.8, 3.6, -3.6)
+    # (target speed as a share of current speed, max deceleration in m/s^2)
+    speed_profiles: tuple[tuple[float, float], ...] = (
+        (1.0, 4.0), (1.25, 4.0), (0.8, 4.0), (0.6, 4.0), (0.4, 4.0), (0.2, 4.0), (0.0, 4.0), (0.0, 8.2),
+    )
+    min_mode_probability: float = 0.04
+    kinematic_weight: float = 0.5
+    lane_settle_s: float = 1.0
+    margin_m: float = 0.35
+    margin_growth_mps: float = 0.22
+    risk_weight: float = 1500.0
+    risk_decay_s: float = 4.0
+    near_miss_weight: float = 0.35
+
+
+DEFAULT_CONFIG = PlannerConfig()
+
+
+def _ego_rollout(
+    v0: float, scale: float, decel: float, lat_off: float, n_steps: int, dt: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Return (x, y, speed, max_jerk) for one candidate.
+
+    The lateral move follows distance travelled, so a car that stops also stops moving sideways.
+    """
+    target_v = v0 * scale
+    lane_change_m = max(10.0, 2.2 * v0)
+    x = prev_acc = max_jerk = 0.0
+    v_cur = v0
+    xs, ys, vs = np.empty(n_steps), np.empty(n_steps), np.empty(n_steps)
+    for k in range(n_steps):
+        acc = max(-decel, min(2.5, (target_v - v_cur) / dt))
+        max_jerk = max(max_jerk, abs(acc - prev_acc) / dt)
+        prev_acc = acc
+        v_next = max(0.0, v_cur + acc * dt)
+        x += 0.5 * (v_cur + v_next) * dt
+        v_cur = v_next
+        xs[k], ys[k], vs[k] = x, lat_off * _smoothstep(x / lane_change_m), v_cur
+    return xs, ys, vs, max_jerk
+
+
+def _hazards(
+    forecasts: list[AgentForecast],
+    tracked_boxes: list[OrientedBox3D],
+    n_steps: int,
+    dt: float,
+    cfg: PlannerConfig,
+) -> _HazardSet | None:
+    """Collect every plausible future path of every agent."""
+    box_by_id = {b.track_id: b for b in tracked_boxes if b.track_id}
+    weights: list[float] = []
+    sizes: list[tuple[float, float]] = []
+    paths: list[np.ndarray] = []
+    yaws: list[np.ndarray] = []
+
+    def add(weight: float, box: OrientedBox3D | None, cls: AgentClass, pts: np.ndarray) -> None:
+        weights.append(weight)
+        sizes.append((0.5 * box.length, 0.5 * box.width) if box is not None else _agent_extents(cls))
+        paths.append(pts)
+        start = (box.x, box.y) if box is not None else (float(pts[0, 0]), float(pts[0, 1]))
+        yaws.append(_path_yaws(pts, start, box.yaw if box is not None else 0.0))
+
+    for fc in forecasts:
+        for mode in fc.modes:
+            if mode.probability < cfg.min_mode_probability or not mode.waypoints:
+                continue
+            pts = np.array(mode.waypoints[:n_steps], dtype=np.float64)
+            if len(pts) < n_steps:
+                pts = np.vstack([pts, np.repeat(pts[-1:], n_steps - len(pts), axis=0)])
+            add(mode.probability, box_by_id.get(fc.track_id), fc.agent_class, pts)
+
+    # Constant-velocity path for every box, in case the forecaster misses the obvious
+    t = np.arange(1, n_steps + 1) * dt
+    for b in tracked_boxes:
+        add(cfg.kinematic_weight, b, b.agent_class, np.column_stack([b.x + b.vx * t, b.y + b.vy * t]))
+        # A vehicle drifting sideways along the road is changing lane and will straighten up, so
+        # also guard the path where its sideways speed fades out
+        if abs(b.vx) > 3.0 and abs(b.vx) > 3.0 * abs(b.vy) and abs(b.vy) > 0.3:
+            tau = cfg.lane_settle_s
+            drift = b.vy * tau * (1.0 - np.exp(-t / tau))
+            add(cfg.kinematic_weight, b, b.agent_class, np.column_stack([b.x + b.vx * t, b.y + drift]))
+    if not paths:
+        return None
+    yaw = np.stack(yaws)
+    return _HazardSet(np.array(weights), np.array(sizes), np.stack(paths), np.cos(yaw), np.sin(yaw))
+
+
+def _action_name(lat_off: float, scale: float, decel: float) -> str:
+    if scale == 0.0 and decel > 5.0:
+        return "emergency_brake"
+    if abs(lat_off) > 0.5 and scale >= 0.6:
+        return "nudge_left" if lat_off > 0 else "nudge_right"
+    return "cruise" if scale >= 1.0 else "yield"
 
 
 def plan_ego_trajectory(
@@ -78,121 +206,62 @@ def plan_ego_trajectory(
     dt_s: float = 0.2,
     ego_half_length_m: float = 2.3,
     ego_half_width_m: float = 0.98,
+    config: PlannerConfig = DEFAULT_CONFIG,
 ) -> tuple[PlannedTrajectory, list[PlannedTrajectory]]:
-    """Generate and score a Frenet/MPC lattice of ego trajectories against 6-mode forecasts."""
+    """Score a lattice of ego trajectories against every plausible forecast mode.
+
+    Risk is the probability-weighted chance of contact, where the safety margin widens with time
+    because forecasts get less certain. Earlier contact counts for more than later contact.
+    """
+    cfg = config
     n_steps = int(round(horizon_s / dt_s))
     v0 = max(0.5, math.hypot(ego_pose.vx, ego_pose.vy))
-
-    # Build obstacle occupancy timeline from tracked boxes and high-probability forecast modes
-    box_by_id = {b.track_id: b for b in tracked_boxes if b.track_id}
-    hazard_tubes: list[tuple[float, float, float, list[tuple[float, float]]]] = []
-    # Each entry: (weight, comb_hl, comb_hw, [(x_t, y_t) for t=1..n_steps])
-    for fc in forecasts:
-        ahl, ahw = _box_half_extents(box_by_id.get(fc.track_id), fc.agent_class)
-        comb_hl = ego_half_length_m + ahl
-        comb_hw = ego_half_width_m + ahw
-        for idx, mode in enumerate(fc.modes[:2]):
-            if idx > 0 and mode.probability < 0.22:
-                continue
-            pts = mode.waypoints[:n_steps]
-            if len(pts) < n_steps and pts:
-                pts = pts + [pts[-1]] * (n_steps - len(pts))
-            hazard_tubes.append((mode.probability, comb_hl, comb_hw, pts))
-
-    # Also include defensive constant-velocity kinematic tubes for all tracked/injected boxes
-    for b in tracked_boxes:
-        ahl, ahw = _box_half_extents(b, b.agent_class)
-        pts = [(b.x + b.vx * (k + 1) * dt_s, b.y + b.vy * (k + 1) * dt_s) for k in range(n_steps)]
-        hazard_tubes.append((0.8, ego_half_length_m + ahl, ego_half_width_m + ahw, pts))
-
-    lateral_offsets = [0.0, 2.8, -2.8, 3.6, -3.6]
-    speed_profiles = [
-        (1.0, "cruise"),
-        (0.65, "yield"),
-        (0.25, "yield"),
-        (0.0, "emergency_brake"),
-    ]
+    times = np.arange(1, n_steps + 1) * dt_s
+    hazards = _hazards(forecasts, tracked_boxes, n_steps, dt_s, cfg)
+    margin = cfg.margin_m + cfg.margin_growth_mps * times
+    decay = np.exp(-times / cfg.risk_decay_s)
 
     candidates: list[PlannedTrajectory] = []
-    for lat_off in lateral_offsets:
-        for v_scale, base_action in speed_profiles:
-            target_v = round(v0 * v_scale, 2)
-            max_decel = 8.2 if v_scale == 0.0 else 4.0
+    for lat_off in cfg.lateral_offsets:
+        for scale, decel in cfg.speed_profiles:
+            xs, ys, vs, max_jerk = _ego_rollout(v0, scale, decel, lat_off, n_steps, dt_s)
+            risk, min_clearance, min_ttc = 0.0, 50.0, 10.0
+            if hazards is not None:
+                clearance = hazards.clearance(xs, ys, (ego_half_length_m, ego_half_width_m))
+                # 0 beyond the margin, 1 at contact, then flat: contact is contact
+                closeness = np.clip(1.0 - clearance / margin, 0.0, 1.0)
+                per_hazard = np.max(np.where(clearance <= 0.0, 1.0, cfg.near_miss_weight * closeness**2) * decay, axis=1)
+                risk = float(np.sum(hazards.weights * per_hazard))
+                min_clearance = float(clearance.min())
+                near = np.nonzero((clearance < 0.8).any(axis=0))[0]
+                min_ttc = float(times[near[0]]) if len(near) else 10.0
+                if min_clearance <= 0.0:
+                    # Nothing is contact-free here: prefer the slower impact
+                    k = int(np.nonzero((clearance <= 0.0).any(axis=0))[0][0])
+                    risk += 0.02 * float(vs[k])
 
-            wps: list[tuple[float, float, float]] = []
-            x_cur = 0.0
-            v_cur = v0
-            prev_acc = 0.0
-            max_jerk = 0.0
-            min_clearance = 99.0
-            min_ttc = 99.0
-            collision_risk = 0.0
-
-            for k in range(n_steps):
-                t = (k + 1) * dt_s
-                dv = target_v - v_cur
-                if v_scale == 0.0:
-                    acc = -max_decel if v_cur > 0.05 else 0.0
-                else:
-                    acc = max(-max_decel, min(2.5, dv / max(dt_s * 2.0, 0.2)))
-                jerk = abs(acc - prev_acc) / dt_s
-                max_jerk = max(max_jerk, jerk)
-                prev_acc = acc
-
-                v_next = max(0.0, v_cur + acc * dt_s)
-                x_cur += 0.5 * (v_cur + v_next) * dt_s
-                v_cur = v_next
-                y_cur = lat_off * _smoothstep(t / 2.2)
-                wps.append((round(x_cur, 2), round(y_cur, 2), round(v_cur, 2)))
-
-                # Signed axis-aligned box clearance (meters) in ego corridor frame
-                for prob, comb_hl, comb_hw, tube_pts in hazard_tubes:
-                    ox, oy = tube_pts[k]
-                    dx = abs(x_cur - ox) - comb_hl
-                    dy = abs(y_cur - oy) - comb_hw
-                    if dx > 0.0 and dy > 0.0:
-                        clearance = math.hypot(dx, dy)
-                    else:
-                        clearance = max(dx, dy)
-                    if clearance < min_clearance:
-                        min_clearance = clearance
-                    if clearance < 0.8:
-                        if t < min_ttc:
-                            min_ttc = t
-                        collision_risk += prob * max(0.0, 1.0 - clearance) * (2.0 if clearance < 0.0 else 0.5)
-
-            is_safe = min_clearance > 0.0
-            if abs(lat_off) > 0.5 and v_scale >= 0.65:
-                action = "nudge_left" if lat_off > 0 else "nudge_right"
-            elif v_scale == 0.0:
-                action = "emergency_brake"
-            else:
-                action = base_action
-
-            # Composite cost: safety first (penalize penetration depth + high speed when unsafe), then progress/comfort
-            penetration_penalty = 140.0 * max(0.0, -min_clearance)
-            unsafe_speed_penalty = 0.0 if is_safe else (120.0 + 4.5 * target_v)
+            action = _action_name(lat_off, scale, decel)
             cost = (
-                unsafe_speed_penalty
-                + penetration_penalty
-                + 35.0 * collision_risk
+                cfg.risk_weight * risk
                 + 2.2 * abs(lat_off)
-                + 1.6 * abs(v0 - target_v)
-                + 0.15 * max_jerk
+                + 1.6 * abs(v0 * (1.0 - scale))
+                + 0.05 * max_jerk
                 + (8.0 if action == "emergency_brake" else 0.0)
             )
-
             candidates.append(
                 PlannedTrajectory(
-                    waypoints=wps,
+                    waypoints=[
+                        (round(float(x), 2), round(float(y), 2), round(float(v), 2))
+                        for x, y, v in zip(xs, ys, vs)
+                    ],
                     lateral_offset_m=lat_off,
-                    target_speed_mps=target_v,
-                    min_ttc_s=round(float(min(min_ttc, 10.0)), 2),
-                    min_clearance_m=round(float(max(-5.0, min(min_clearance, 50.0))), 2),
-                    max_jerk_mps3=round(float(max_jerk), 2),
+                    target_speed_mps=round(v0 * scale, 2),
+                    min_ttc_s=round(min(min_ttc, 10.0), 2),
+                    min_clearance_m=round(max(-5.0, min(min_clearance, 50.0)), 2),
+                    max_jerk_mps3=round(max_jerk, 2),
                     action=action,
-                    is_safe=is_safe,
-                    cost=round(float(cost), 3),
+                    is_safe=min_clearance > 0.0,
+                    cost=round(cost, 3),
                 )
             )
 

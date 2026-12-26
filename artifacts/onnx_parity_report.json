@@ -1,13 +1,13 @@
 {
   "onnx_path": "mtr_forecaster.onnx",
   "model_size_mb": 0.386,
-  "max_abs_diff_logits": 1.1920928955078125e-06,
-  "max_abs_diff_trajectories": 1.430511474609375e-05,
-  "max_abs_diff_stds": 1.6689300537109375e-06,
+  "max_abs_diff_logits": 4.5299530029296875e-06,
+  "max_abs_diff_trajectories": 3.0517578125e-05,
+  "max_abs_diff_stds": 5.245208740234375e-06,
   "parity_passed": true,
-  "p50_latency_ms_batch4": 0.408,
-  "p95_latency_ms_batch4": 0.491,
-  "train_samples": 41397,
-  "val_minADE_6": 1.2522,
-  "val_top1_ADE": 3.2527
+  "p50_latency_ms_batch4": 0.701,
+  "p95_latency_ms_batch4": 0.8,
+  "train_samples": 146702,
+  "val_minADE_6": 0.9198,
+  "val_top1_ADE": 2.3952
 }

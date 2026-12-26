@@ -15,6 +15,7 @@ import numpy as np
 
 from wayframe.forecasting.features import agent_heading, extract_agent_features
 from wayframe.perception.scenes import build_scene, collect_track_histories
+from wayframe.perception.tracker import bev_iou_oriented
 from wayframe.schema import AgentClass, HDMap, LanePolyline, OrientedBox3D
 
 FUTURE_STEPS = 25
@@ -108,6 +109,15 @@ def _make_agent(
     return at
 
 
+def _paths_overlap(a: AgentFn, b: AgentFn, horizon_s: float = 9.0, step_s: float = 0.2) -> bool:
+    """True if two scripted agents would ever drive through each other."""
+    for k in range(int(horizon_s / step_s) + 1):
+        box_a, box_b = a(k * step_s), b(k * step_s)
+        if math.hypot(box_a.x - box_b.x, box_a.y - box_b.y) < 7.0 and bev_iou_oriented(box_a, box_b) > 0:
+            return True
+    return False
+
+
 def random_scenario(rng: np.random.Generator) -> tuple[HDMap, Callable[[float], tuple[OrientedBox3D, list[OrientedBox3D]]]]:
     """Sample a random road layout, ego motion and set of scripted agents."""
     lane_w = float(rng.uniform(3.2, 3.9))
@@ -134,7 +144,7 @@ def random_scenario(rng: np.random.Generator) -> tuple[HDMap, Callable[[float], 
         lanes.append(_lane("bike", np.linspace(-40, 100, 22), np.full(22, centres[0] - 2.6), "bike"))
 
     agents: list[AgentFn] = []
-    n_agents = int(rng.integers(3, 8))
+    n_agents = int(rng.integers(4, 11))
     for i in range(n_agents):
         roll = rng.random()
         lane = int(rng.integers(0, n_lanes))
@@ -180,7 +190,9 @@ def random_scenario(rng: np.random.Generator) -> tuple[HDMap, Callable[[float], 
             cls = AgentClass.BARRIER
             heading = 0.0
             motion = _straight(float(rng.uniform(10.0, 45.0)), y0, 0.0, 0.0, 0.0)
-        agents.append(_make_agent(rng, i, cls, motion, heading))
+        candidate = _make_agent(rng, i, cls, motion, heading)
+        if not any(_paths_overlap(candidate, other) for other in agents):
+            agents.append(candidate)
 
     ego_v = float(rng.uniform(0.2, 0.8) * vmax)
 

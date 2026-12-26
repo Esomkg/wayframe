@@ -54,7 +54,11 @@ def test_forecaster_beats_constant_velocity_in_every_scene() -> None:
     for scores in fc["per_scene"].values():
         assert scores["top1_ADE"] < scores["const_velocity_ADE"]
 
-    report = {"forecasting": fc, "tracking": {"mota": 1.0}, "safety": {"collision_rate": 0.0}}
+    report = {
+        "forecasting": fc,
+        "tracking": {"mota": 1.0},
+        "safety": {"collision_rate": 0.0, "all_frames_collision_rate": 0.0},
+    }
     assert check_gate(report) == (True, [])
     worse = copy.deepcopy(report)
     worse["forecasting"]["per_scene"]["bay-bridge-merge"]["top1_ADE"] = 99.0

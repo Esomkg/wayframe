@@ -138,7 +138,7 @@ def build_scene(
     seed: int = 42,
 ) -> DrivingScene:
     rng = np.random.default_rng(seed)
-    tracker = AB3DMOTTracker(dt=dt_s, max_age=3, min_hits=1)
+    tracker = AB3DMOTTracker(dt=dt_s, max_age=6, min_hits=1)
     frames: list[SceneFrame] = []
 
     for f in range(n_frames):
@@ -228,6 +228,8 @@ def _scene_sf_intersection() -> DrivingScene:
         ang = math.pi * 0.5 + turn_prog * (math.pi * 0.45)
         suv_x = 18.0 + 7.8 * math.cos(ang) + (1.0 - turn_prog) * 14.0
         suv_y = -2.0 + 7.8 * math.sin(ang)
+        if t > 3.8:  # Turn complete: drive on down the side street instead of stopping dead
+            suv_y -= 2.9 * (t - 3.8)
         agents = [
             OrientedBox3D(
                 x=round(15.0 + t * 8.1, 3), y=-1.8, z=0.78, length=4.5, width=1.9, height=1.5,
@@ -242,11 +244,11 @@ def _scene_sf_intersection() -> DrivingScene:
                 yaw=0.0, vx=4.6, vy=0.0, agent_class=AgentClass.CYCLIST, track_id="gt-cyclist",
             ),
             OrientedBox3D(
-                x=11.5, y=round(-6.8 + t * 1.45, 3), z=0.88, length=0.65, width=0.65, height=1.75,
+                x=12.6, y=round(-7.8 + t * 1.45, 3), z=0.88, length=0.65, width=0.65, height=1.75,
                 yaw=round(math.pi / 2, 4), vx=0.0, vy=1.45, agent_class=AgentClass.PEDESTRIAN, track_id="gt-ped-1",
             ),
             OrientedBox3D(
-                x=round(38.0 - t * 9.5, 3), y=5.4, z=0.8, length=4.4, width=1.85, height=1.5,
+                x=round(54.0 - t * 9.5, 3), y=5.4, z=0.8, length=4.4, width=1.85, height=1.5,
                 yaw=round(math.pi, 4), vx=-9.5, vy=0.0, agent_class=AgentClass.VEHICLE, track_id="gt-oncoming",
             ),
         ]
@@ -341,11 +343,11 @@ def _scene_mission_crosswalk() -> DrivingScene:
                 yaw=round(math.pi / 2, 4), vx=0.0, vy=1.65, agent_class=AgentClass.PEDESTRIAN, track_id="gt-jaywalker",
             ),
             OrientedBox3D(
-                x=21.2, y=round(4.0 - t * 1.35, 3), z=0.85, length=0.65, width=0.65, height=1.7,
+                x=21.2, y=round(5.5 - t * 1.35, 3), z=0.85, length=0.65, width=0.65, height=1.7,
                 yaw=round(-math.pi / 2, 4), vx=0.0, vy=-1.35, agent_class=AgentClass.PEDESTRIAN, track_id="gt-ped-2",
             ),
             OrientedBox3D(
-                x=round(34.0 - t * 7.8, 3), y=1.8, z=0.8, length=4.5, width=1.9, height=1.55,
+                x=round(30.0 - t * 7.8, 3), y=1.8, z=0.8, length=4.5, width=1.9, height=1.55,
                 yaw=round(math.pi, 4), vx=-7.8, vy=0.0, agent_class=AgentClass.VEHICLE, track_id="gt-oncoming-sedan",
             ),
         ]
@@ -386,7 +388,7 @@ def _scene_construction_zone() -> DrivingScene:
                 yaw=0.0, vx=0.0, vy=0.0, agent_class=AgentClass.BARRIER, track_id="gt-barrier-2",
             ),
             OrientedBox3D(
-                x=round(6.0 + t * 9.2, 3), y=1.8, z=0.85, length=4.7, width=1.98, height=1.7,
+                x=round(24.0 + t * 9.2, 3), y=1.8, z=0.85, length=4.7, width=1.98, height=1.7,
                 yaw=0.0, vx=9.2, vy=0.0, agent_class=AgentClass.VEHICLE, track_id="gt-adjacent-suv",
             ),
             OrientedBox3D(

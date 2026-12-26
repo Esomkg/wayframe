@@ -1,84 +1,86 @@
 {
   "passed": false,
   "failures": [
-    "collision_rate 0.6 > 0.0"
+    "top-1 ADE 2.569 does not beat constant velocity 2.3645 (sf-market-intersection)"
   ],
   "thresholds": {
     "minADE_6_max": 1.25,
     "minFDE_6_max": 2.6,
     "miss_rate_2m_max": 0.35,
     "mota_min": 0.7,
-    "collision_rate_max": 0.0
+    "collision_rate_max": 0.0,
+    "all_frames_collision_rate_max": 0.15
   },
   "metrics": {
     "forecasting": {
-      "minADE_6": 0.9254,
-      "minFDE_6": 1.7571,
-      "miss_rate_2m": 0.278,
-      "brier_minFDE": 2.0587,
-      "top1_ADE": 2.1733,
-      "top1_FDE": 4.3993,
-      "const_velocity_ADE": 4.408,
-      "const_velocity_FDE": 8.4444,
+      "minADE_6": 0.7853,
+      "minFDE_6": 1.584,
+      "miss_rate_2m": 0.173,
+      "brier_minFDE": 1.8241,
+      "top1_ADE": 1.5611,
+      "top1_FDE": 3.3124,
+      "const_velocity_ADE": 2.2649,
+      "const_velocity_FDE": 4.5827,
       "horizon_s": 5.0,
-      "forecasts_scored": 554,
+      "forecasts_scored": 688,
       "per_scene": {
         "sf-market-intersection": {
-          "minADE_6": 1.3356,
-          "minFDE_6": 2.5821,
-          "miss_rate_2m": 0.2958,
-          "brier_minFDE": 2.9383,
-          "top1_ADE": 2.6897,
-          "top1_FDE": 5.478,
-          "const_velocity_ADE": 4.3562,
-          "const_velocity_FDE": 8.5112
+          "minADE_6": 1.3986,
+          "minFDE_6": 2.9876,
+          "miss_rate_2m": 0.22,
+          "brier_minFDE": 3.3003,
+          "top1_ADE": 2.569,
+          "top1_FDE": 5.7689,
+          "const_velocity_ADE": 2.3645,
+          "const_velocity_FDE": 5.3514
         },
         "bay-bridge-merge": {
-          "minADE_6": 0.7937,
-          "minFDE_6": 1.6747,
-          "miss_rate_2m": 0.3049,
-          "brier_minFDE": 1.9471,
-          "top1_ADE": 2.0628,
-          "top1_FDE": 4.3355,
-          "const_velocity_ADE": 7.0196,
-          "const_velocity_FDE": 13.5045
+          "minADE_6": 0.618,
+          "minFDE_6": 1.4062,
+          "miss_rate_2m": 0.259,
+          "brier_minFDE": 1.6501,
+          "top1_ADE": 1.4977,
+          "top1_FDE": 3.1886,
+          "const_velocity_ADE": 3.7498,
+          "const_velocity_FDE": 7.3789
         },
         "mission-crosswalk": {
-          "minADE_6": 0.8469,
-          "minFDE_6": 1.5942,
-          "miss_rate_2m": 0.2828,
-          "brier_minFDE": 1.9207,
-          "top1_ADE": 2.0279,
-          "top1_FDE": 4.1586,
-          "const_velocity_ADE": 2.3097,
-          "const_velocity_FDE": 4.3073
+          "minADE_6": 0.4487,
+          "minFDE_6": 0.797,
+          "miss_rate_2m": 0.0783,
+          "brier_minFDE": 0.97,
+          "top1_ADE": 0.9178,
+          "top1_FDE": 1.8133,
+          "const_velocity_ADE": 1.3355,
+          "const_velocity_FDE": 2.469
         },
         "soma-construction-zone": {
-          "minADE_6": 0.6802,
-          "minFDE_6": 0.9799,
-          "miss_rate_2m": 0.2039,
-          "brier_minFDE": 1.2178,
-          "top1_ADE": 1.8419,
-          "top1_FDE": 3.3523,
-          "const_velocity_ADE": 3.2749,
-          "const_velocity_FDE": 6.1198
+          "minADE_6": 0.5349,
+          "minFDE_6": 0.811,
+          "miss_rate_2m": 0.1218,
+          "brier_minFDE": 1.0258,
+          "top1_ADE": 1.0207,
+          "top1_FDE": 1.89,
+          "const_velocity_ADE": 1.5464,
+          "const_velocity_FDE": 2.8708
         }
       }
     },
     "tracking": {
-      "mota": 0.7511,
-      "recall": 0.7964,
-      "id_switches": 14,
+      "mota": 0.9578,
+      "recall": 0.9925,
+      "id_switches": 8,
       "total_gt_objects": 663
     },
     "safety": {
       "scenarios_evaluated": 5,
-      "safe_plans": 2,
-      "collision_rate": 0.6,
-      "avg_min_clearance_m": 0.578,
-      "all_frames_checked": 147,
-      "all_frames_collided": 44,
-      "all_frames_collision_rate": 0.2993
+      "safe_plans": 5,
+      "collision_rate": 0.0,
+      "avg_min_clearance_m": -1.162,
+      "all_frames_checked": 150,
+      "all_frames_collided": 22,
+      "all_frames_unavoidable": 6,
+      "all_frames_collision_rate": 0.1467
     }
   }
 }

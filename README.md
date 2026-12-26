@@ -20,13 +20,13 @@ Waymo-style **3D Autonomous Perception, VectorNet/MTR Multi-Modal Motion Forecas
 │  • Agent-centric Polyline Subgraph + Neighbor Encoder  │
 │  • Agent-Map & Agent-Agent Multi-Head Cross-Attention  │
 │  • 6-Mode GMM Trajectory Decoder (5.0s @ 5 Hz) + NMS   │
-│  • Exported to ONNX (0.39 MB, 0.41 ms P50 CPU)         │
+│  • Exported to ONNX (0.39 MB, 0.70 ms P50 CPU)         │
 └───────────────────────────┬────────────────────────────┘
                             ▼
 ┌────────────────────────────────────────────────────────┐
 │ 3. Counterfactual Planner & Eval Gate (planner/, evals)│
 │  • Click-to-Drop Hazards (Jaywalker / Stalled / Cut-In)│
-│  • 20-Candidate Frenet/MPC Lattice + Safety Critic     │
+│  • 72-Candidate Frenet/MPC Lattice + Safety Critic     │
 │  • CI Gate: minADE@6, minFDE@6, MR@2m, MOTA, Collisions│
 └───────────────────────────┬────────────────────────────┘
                             ▼
@@ -44,18 +44,22 @@ Forecasts are scored on the four app scenes over 5 s, from real tracker output. 
 
 | Metric | Value | CI Gate Threshold |
 | --- | --- | --- |
-| **minADE@6** (5.0s horizon) | **0.93 m** | <= 1.25 m |
-| **minFDE@6** (5.0s horizon) | **1.76 m** | <= 2.60 m |
-| **Miss Rate (MR@2m)** | **27.8%** | <= 35.0% |
-| **Most likely mode ADE** | **2.17 m** | < constant velocity (4.41 m), overall and in every scene |
-| **3D Tracking MOTA** | **75.11%** (14 ID switches) | >= 70.0% |
-| **Planner collisions, 5 fixed scenarios** | **3 of 5 (gate failing)** | 0 |
-| **Planner collisions, every scene frame** | **44 of 147** | reported only |
+| **minADE@6** (5.0s horizon) | **0.79 m** | <= 1.25 m |
+| **minFDE@6** (5.0s horizon) | **1.58 m** | <= 2.60 m |
+| **Miss Rate (MR@2m)** | **17.3%** | <= 35.0% |
+| **Most likely mode ADE** | **1.56 m** | < constant velocity (2.26 m), overall and in every scene: **fails in the SF scene** |
+| **3D Tracking MOTA** | **95.8%** (8 ID switches) | >= 70.0% |
+| **Planner collisions, 5 fixed scenarios** | **0 of 5** | 0 |
+| **Planner collisions, every scene frame** | **22 of 150** (6 unavoidable) | <= 15% |
 | **ONNX Model Size** | **0.386 MB** | < 10.0 MB |
-| **PyTorch vs ONNX Max Diff** | **1.4e-5** | < 1e-4 |
-| **ONNX CPU Latency (batch=4)** | **0.41 ms P50** / 0.49 ms P95 | < 25 ms |
+| **PyTorch vs ONNX Max Diff** | **3.1e-5** | < 1e-4 |
+| **ONNX CPU Latency (batch=4)** | **0.70 ms P50** / 0.80 ms P95 | < 25 ms |
 
-**Known issue:** the gate fails on planner collisions. Plans are checked against the agents' true future positions, each followed for 5 s without replanning.
+**Known issues**
+
+- The gate fails on one rule: in the SF scene the most likely forecast (2.57 m) is slightly worse than assuming constant velocity (2.36 m). The error comes from the car turning left across the ego lane, which also causes 12 of the 16 avoidable planner collisions.
+- Planner collisions are checked against the agents' true future positions. Each plan is followed for 5 s without replanning, and other agents do not react.
+- The planner does not use the lane map, so it may choose a swerve that leaves the road.
 
 ## Quickstart (Local)
 
@@ -74,7 +78,7 @@ cd web && npm install && npm run dev
 ## Training, Evaluation & Tests
 
 ```bash
-# Retrain on random simulated scenes & export verified ONNX weights (about 12 min on 2 CPU cores)
+# Retrain on random simulated scenes & export verified ONNX weights (about 35 min on 2 CPU cores)
 python -m wayframe.forecasting.train
 
 # Run Waymo-metric CI evaluation gate

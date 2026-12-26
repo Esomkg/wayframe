@@ -15,6 +15,9 @@ THRESHOLDS = {
     "miss_rate_2m_max": 0.35,
     "mota_min": 0.70,
     "collision_rate_max": 0.0,
+    # Five fixed cases can pass by luck, so also cap collisions across every scene frame. This is
+    # a ceiling to stop regressions, not a safe level: lower it as the planner improves.
+    "all_frames_collision_rate_max": 0.15,
 }
 
 
@@ -41,6 +44,11 @@ def check_gate(report: dict) -> tuple[bool, list[str]]:
         failures.append(f"MOTA {tr['mota']} < {THRESHOLDS['mota_min']}")
     if sf["collision_rate"] > THRESHOLDS["collision_rate_max"]:
         failures.append(f"collision_rate {sf['collision_rate']} > {THRESHOLDS['collision_rate_max']}")
+    if sf["all_frames_collision_rate"] > THRESHOLDS["all_frames_collision_rate_max"]:
+        failures.append(
+            f"all_frames_collision_rate {sf['all_frames_collision_rate']} > "
+            f"{THRESHOLDS['all_frames_collision_rate_max']}"
+        )
     return len(failures) == 0, failures
 
 
