@@ -1,6 +1,8 @@
 {
-  "passed": true,
-  "failures": [],
+  "passed": false,
+  "failures": [
+    "collision_rate 0.6 > 0.0"
+  ],
   "thresholds": {
     "minADE_6_max": 1.25,
     "minFDE_6_max": 2.6,
@@ -10,11 +12,58 @@
   },
   "metrics": {
     "forecasting": {
-      "minADE_6": 0.4918,
-      "minFDE_6": 1.2478,
-      "miss_rate_2m": 0.19,
-      "brier_minFDE": 1.8366,
-      "batch_eval_ms_per_agent": 0.2411
+      "minADE_6": 0.9254,
+      "minFDE_6": 1.7571,
+      "miss_rate_2m": 0.278,
+      "brier_minFDE": 2.0587,
+      "top1_ADE": 2.1733,
+      "top1_FDE": 4.3993,
+      "const_velocity_ADE": 4.408,
+      "const_velocity_FDE": 8.4444,
+      "horizon_s": 5.0,
+      "forecasts_scored": 554,
+      "per_scene": {
+        "sf-market-intersection": {
+          "minADE_6": 1.3356,
+          "minFDE_6": 2.5821,
+          "miss_rate_2m": 0.2958,
+          "brier_minFDE": 2.9383,
+          "top1_ADE": 2.6897,
+          "top1_FDE": 5.478,
+          "const_velocity_ADE": 4.3562,
+          "const_velocity_FDE": 8.5112
+        },
+        "bay-bridge-merge": {
+          "minADE_6": 0.7937,
+          "minFDE_6": 1.6747,
+          "miss_rate_2m": 0.3049,
+          "brier_minFDE": 1.9471,
+          "top1_ADE": 2.0628,
+          "top1_FDE": 4.3355,
+          "const_velocity_ADE": 7.0196,
+          "const_velocity_FDE": 13.5045
+        },
+        "mission-crosswalk": {
+          "minADE_6": 0.8469,
+          "minFDE_6": 1.5942,
+          "miss_rate_2m": 0.2828,
+          "brier_minFDE": 1.9207,
+          "top1_ADE": 2.0279,
+          "top1_FDE": 4.1586,
+          "const_velocity_ADE": 2.3097,
+          "const_velocity_FDE": 4.3073
+        },
+        "soma-construction-zone": {
+          "minADE_6": 0.6802,
+          "minFDE_6": 0.9799,
+          "miss_rate_2m": 0.2039,
+          "brier_minFDE": 1.2178,
+          "top1_ADE": 1.8419,
+          "top1_FDE": 3.3523,
+          "const_velocity_ADE": 3.2749,
+          "const_velocity_FDE": 6.1198
+        }
+      }
     },
     "tracking": {
       "mota": 0.7511,
@@ -24,9 +73,12 @@
     },
     "safety": {
       "scenarios_evaluated": 5,
-      "safe_plans": 5,
-      "collision_rate": 0.0,
-      "avg_min_clearance_m": 0.344
+      "safe_plans": 2,
+      "collision_rate": 0.6,
+      "avg_min_clearance_m": 0.578,
+      "all_frames_checked": 147,
+      "all_frames_collided": 44,
+      "all_frames_collision_rate": 0.2993
     }
   }
 }

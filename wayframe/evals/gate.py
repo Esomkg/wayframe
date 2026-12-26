@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from wayframe.evals.metrics import run_full_evaluation
-from wayframe.forecasting.train import DEFAULT_ARTIFACT_DIR, DEFAULT_ONNX_PATH
+from wayframe.forecasting.runtime import DEFAULT_ARTIFACT_DIR, DEFAULT_ONNX_PATH
 
 THRESHOLDS = {
     "minADE_6_max": 1.25,
@@ -30,6 +30,13 @@ def check_gate(report: dict) -> tuple[bool, list[str]]:
         failures.append(f"minFDE@6 {fc['minFDE_6']} > {THRESHOLDS['minFDE_6_max']}")
     if fc["miss_rate_2m"] > THRESHOLDS["miss_rate_2m_max"]:
         failures.append(f"MR@2m {fc['miss_rate_2m']} > {THRESHOLDS['miss_rate_2m_max']}")
+    # Absolute limits can hide a useless model, so it must also beat assuming constant velocity
+    for name, m in [("all scenes", fc), *fc["per_scene"].items()]:
+        if m["top1_ADE"] >= m["const_velocity_ADE"]:
+            failures.append(
+                f"top-1 ADE {m['top1_ADE']} does not beat constant velocity "
+                f"{m['const_velocity_ADE']} ({name})"
+            )
     if tr["mota"] < THRESHOLDS["mota_min"]:
         failures.append(f"MOTA {tr['mota']} < {THRESHOLDS['mota_min']}")
     if sf["collision_rate"] > THRESHOLDS["collision_rate_max"]:

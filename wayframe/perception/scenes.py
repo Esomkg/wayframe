@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
@@ -121,7 +122,11 @@ def _arc_points(
     ]
 
 
-def _build_scene(
+# Scripted (ego, agents) motion of each named scene, so evaluation can read true positions past the last frame
+_SCENE_SCRIPTS: dict[str, Callable[[float], tuple[OrientedBox3D, list[OrientedBox3D]]]] = {}
+
+
+def build_scene(
     scene_id: str,
     name: str,
     description: str,
@@ -247,7 +252,8 @@ def _scene_sf_intersection() -> DrivingScene:
         ]
         return ego, agents
 
-    return _build_scene(
+    _SCENE_SCRIPTS["sf-market-intersection"] = agents_at
+    return build_scene(
         scene_id="sf-market-intersection",
         name="SF Market St. Unprotected Left & Crosswalk",
         description="4-way urban intersection with oncoming unprotected left-turn SUV, bike-lane cyclist, and crosswalk pedestrian.",
@@ -295,7 +301,8 @@ def _scene_highway_merge() -> DrivingScene:
         ]
         return ego, agents
 
-    return _build_scene(
+    _SCENE_SCRIPTS["bay-bridge-merge"] = agents_at
+    return build_scene(
         scene_id="bay-bridge-merge",
         name="Bay Bridge On-Ramp Cut-In Merge",
         description="High-speed 3-lane highway merge with aggressive on-ramp sedan converging into ego lane and fast traffic in adjacent lane.",
@@ -344,7 +351,8 @@ def _scene_mission_crosswalk() -> DrivingScene:
         ]
         return ego, agents
 
-    return _build_scene(
+    _SCENE_SCRIPTS["mission-crosswalk"] = agents_at
+    return build_scene(
         scene_id="mission-crosswalk",
         name="Mission Corridor Occluded Crosswalk",
         description="Dense urban street with a parked delivery van occluding a pedestrian stepping briskly into the crosswalk.",
@@ -389,7 +397,8 @@ def _scene_construction_zone() -> DrivingScene:
         ]
         return ego, agents
 
-    return _build_scene(
+    _SCENE_SCRIPTS["soma-construction-zone"] = agents_at
+    return build_scene(
         scene_id="soma-construction-zone",
         name="SoMa Construction Lane Drop & Zipper Merge",
         description="Right lane closed by Jersey barriers requiring a safe lateral nudge around barriers while coordinating with left-lane traffic.",
@@ -417,6 +426,32 @@ def get_scene(scene_id: str) -> DrivingScene:
     if scene_id not in scenes:
         raise KeyError(f"Unknown scene_id '{scene_id}'. Available: {list(scenes.keys())}")
     return scenes[scene_id]
+
+
+def scene_ground_truth(scene_id: str, t: float) -> list[OrientedBox3D]:
+    """True agent boxes in world coordinates at time `t` (seconds) of a named scene."""
+    get_scene(scene_id)
+    return _SCENE_SCRIPTS[scene_id](t)[1]
+
+
+def collect_track_histories(
+    scene: DrivingScene, frame_idx: int, n_hist: int = 10
+) -> dict[str, list[OrientedBox3D]]:
+    """Return each track's last `n_hist` boxes, all expressed in the ego frame of `frame_idx`.
+
+    Tracked boxes are stored relative to the ego pose of their own frame. Without this shift, ego
+    motion would look like agent motion.
+    """
+    ego = scene.frames[frame_idx].ego_pose
+    histories: dict[str, list[OrientedBox3D]] = {}
+    for past in scene.frames[max(0, frame_idx - n_hist + 1) : frame_idx + 1]:
+        dx, dy = past.ego_pose.x - ego.x, past.ego_pose.y - ego.y
+        for box in past.tracked_boxes:
+            if box.track_id:
+                histories.setdefault(box.track_id, []).append(
+                    box.model_copy(update={"x": box.x + dx, "y": box.y + dy})
+                )
+    return histories
 
 
 def list_scene_metadata() -> list[dict]:

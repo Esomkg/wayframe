@@ -36,6 +36,13 @@ def _agent_to_world(
     return (origin_x + lx * cos_y - ly * sin_y, origin_y + lx * sin_y + ly * cos_y)
 
 
+def agent_heading(box: OrientedBox3D) -> float:
+    """Heading of the agent-centric frame: velocity direction when moving, else box yaw."""
+    if math.hypot(box.vx, box.vy) > 0.8:
+        return math.atan2(box.vy, box.vx)
+    return box.yaw
+
+
 def extract_agent_features(
     target: OrientedBox3D,
     history: list[OrientedBox3D],
@@ -45,11 +52,7 @@ def extract_agent_features(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Build canonical agent-centric feature tensors for a single target agent."""
     ox, oy = target.x, target.y
-    yaw = target.yaw
-    # Align heading with velocity if agent is moving fast enough
-    speed = math.hypot(target.vx, target.vy)
-    if speed > 0.8:
-        yaw = math.atan2(target.vy, target.vx)
+    yaw = agent_heading(target)
     cos_y, sin_y = math.cos(yaw), math.sin(yaw)
 
     # 1. Agent history (T_HIST, 6)
@@ -108,9 +111,7 @@ def decode_agent_forecast(
     probs = np.exp(logits)
     probs = probs / max(float(probs.sum()), 1e-9)
 
-    yaw = target.yaw
-    if math.hypot(target.vx, target.vy) > 0.8:
-        yaw = math.atan2(target.vy, target.vx)
+    yaw = agent_heading(target)
     cos_y, sin_y = math.cos(yaw), math.sin(yaw)
 
     order = np.argsort(-probs)

@@ -20,7 +20,7 @@ Waymo-style **3D Autonomous Perception, VectorNet/MTR Multi-Modal Motion Forecas
 │  • Agent-centric Polyline Subgraph + Neighbor Encoder  │
 │  • Agent-Map & Agent-Agent Multi-Head Cross-Attention  │
 │  • 6-Mode GMM Trajectory Decoder (5.0s @ 5 Hz) + NMS   │
-│  • Exported to ONNX (0.39 MB, 0.59 ms P50 CPU)         │
+│  • Exported to ONNX (0.39 MB, 0.41 ms P50 CPU)         │
 └───────────────────────────┬────────────────────────────┘
                             ▼
 ┌────────────────────────────────────────────────────────┐
@@ -38,19 +38,24 @@ Waymo-style **3D Autonomous Perception, VectorNet/MTR Multi-Modal Motion Forecas
 └────────────────────────────────────────────────────────┘
 ```
 
-## Verified Benchmarks (`artifacts/eval_report.json` & `onnx_parity_report.json`)
+## Benchmarks (`artifacts/eval_report.json` & `onnx_parity_report.json`)
+
+Forecasts are scored on the four app scenes over 5 s, from real tracker output. The model never trains on these scenes. **All data is simulated**; no real-world driving data is used yet.
 
 | Metric | Value | CI Gate Threshold |
 | --- | --- | --- |
-| **minADE@6** (5.0s horizon) | **0.4918 m** | <= 1.25 m |
-| **minFDE@6** (5.0s horizon) | **1.2478 m** | <= 2.60 m |
-| **Miss Rate (MR@2m)** | **19.0%** | <= 35.0% |
-| **Brier-minFDE** | **1.8366** | — |
-| **3D Tracking MOTA** | **73.91%** (0 ID switches) | >= 70.0% |
-| **Closed-Loop Collision Rate** | **0.0%** (5/5 safe plans) | == 0.0% |
+| **minADE@6** (5.0s horizon) | **0.93 m** | <= 1.25 m |
+| **minFDE@6** (5.0s horizon) | **1.76 m** | <= 2.60 m |
+| **Miss Rate (MR@2m)** | **27.8%** | <= 35.0% |
+| **Most likely mode ADE** | **2.17 m** | < constant velocity (4.41 m), overall and in every scene |
+| **3D Tracking MOTA** | **75.11%** (14 ID switches) | >= 70.0% |
+| **Planner collisions, 5 fixed scenarios** | **3 of 5 (gate failing)** | 0 |
+| **Planner collisions, every scene frame** | **44 of 147** | reported only |
 | **ONNX Model Size** | **0.386 MB** | < 10.0 MB |
-| **PyTorch vs ONNX Max Diff** | **3.8e-6** | < 1e-4 |
-| **ONNX CPU Latency (batch=4)** | **0.594 ms P50** / 1.445 ms P95 | < 25 ms |
+| **PyTorch vs ONNX Max Diff** | **1.4e-5** | < 1e-4 |
+| **ONNX CPU Latency (batch=4)** | **0.41 ms P50** / 0.49 ms P95 | < 25 ms |
+
+**Known issue:** the gate fails on planner collisions. Plans are checked against the agents' true future positions, each followed for 5 s without replanning.
 
 ## Quickstart (Local)
 
@@ -69,7 +74,7 @@ cd web && npm install && npm run dev
 ## Training, Evaluation & Tests
 
 ```bash
-# Retrain MotionTransformerMTR & export verified ONNX weights
+# Retrain on random simulated scenes & export verified ONNX weights (about 12 min on 2 CPU cores)
 python -m wayframe.forecasting.train
 
 # Run Waymo-metric CI evaluation gate
