@@ -7,10 +7,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from wayframe.planner.rules import RoadModel, fails_to_yield, is_pedestrian
 from wayframe.schema import (
     AgentClass,
     AgentForecast,
     CounterfactualObstacle,
+    HDMap,
     OrientedBox3D,
     PlannedTrajectory,
 )
@@ -82,6 +84,7 @@ class _HazardSet:
     positions: np.ndarray  # (H, T, 2)
     cos: np.ndarray  # (H, T)
     sin: np.ndarray  # (H, T)
+    pedestrian: np.ndarray  # (H,) bool
 
     def clearance(self, xs: np.ndarray, ys: np.ndarray, ego_half: tuple[float, float]) -> np.ndarray:
         """Signed gap (H, T) between the ego box and each rotated agent box; <= 0 means contact.
@@ -119,6 +122,12 @@ class PlannerConfig:
     risk_weight: float = 1500.0
     risk_decay_s: float = 4.0
     near_miss_weight: float = 0.35
+    # Rules sit between comfort and safety: worth real delay, but not worth hitting someone
+    progress_weight: float = 1.6
+    off_road_weight: float = 250.0
+    oncoming_weight: float = 25.0
+    yield_weight: float = 120.0
+    speeding_weight: float = 40.0
 
 
 DEFAULT_CONFIG = PlannerConfig()
@@ -162,9 +171,11 @@ def _hazards(
     sizes: list[tuple[float, float]] = []
     paths: list[np.ndarray] = []
     yaws: list[np.ndarray] = []
+    pedestrian: list[bool] = []
 
     def add(weight: float, box: OrientedBox3D | None, cls: AgentClass, pts: np.ndarray) -> None:
         weights.append(weight)
+        pedestrian.append(is_pedestrian(cls))
         sizes.append((0.5 * box.length, 0.5 * box.width) if box is not None else _agent_extents(cls))
         paths.append(pts)
         start = (box.x, box.y) if box is not None else (float(pts[0, 0]), float(pts[0, 1]))
@@ -192,7 +203,9 @@ def _hazards(
     if not paths:
         return None
     yaw = np.stack(yaws)
-    return _HazardSet(np.array(weights), np.array(sizes), np.stack(paths), np.cos(yaw), np.sin(yaw))
+    return _HazardSet(
+        np.array(weights), np.array(sizes), np.stack(paths), np.cos(yaw), np.sin(yaw), np.array(pedestrian)
+    )
 
 
 def _action_name(lat_off: float, scale: float, decel: float) -> str:
@@ -212,66 +225,107 @@ def plan_ego_trajectory(
     ego_half_length_m: float = 2.3,
     ego_half_width_m: float = 0.98,
     config: PlannerConfig = DEFAULT_CONFIG,
+    hd_map: HDMap | None = None,
 ) -> tuple[PlannedTrajectory, list[PlannedTrajectory]]:
     """Score a lattice of ego trajectories against every plausible forecast mode.
 
     Risk is the probability-weighted chance of contact, where the safety margin widens with time
     because forecasts get less certain. Earlier contact counts for more than later contact.
+
+    With `hd_map`, leaving the drivable lanes, using oncoming lanes and speeding are penalised.
+    Going ahead of a pedestrian the car could have stopped for is always penalised.
     """
     cfg = config
     n_steps = int(round(horizon_s / dt_s))
     v0 = max(0.5, math.hypot(ego_pose.vx, ego_pose.vy))
     times = np.arange(1, n_steps + 1) * dt_s
     hazards = _hazards(forecasts, tracked_boxes, n_steps, dt_s, cfg)
+    road = RoadModel.from_map(hd_map, ego_pose)
+    ego_half = (ego_half_length_m, ego_half_width_m)
     margin = cfg.margin_m + cfg.margin_growth_mps * times
     decay = np.exp(-times / cfg.risk_decay_s)
 
     profiles = [(scale, decel, 0.0) for scale, decel in cfg.speed_profiles]
     profiles += [(1.0, decel, brake_s) for decel, brake_s in cfg.slow_then_go]
-    candidates: list[PlannedTrajectory] = []
-    for lat_off in cfg.lateral_offsets:
-        for scale, decel, brake_s in profiles:
-            xs, ys, vs, max_jerk = _ego_rollout(v0, scale, decel, lat_off, n_steps, dt_s, brake_s)
-            risk, min_clearance, min_ttc = 0.0, 50.0, 10.0
-            if hazards is not None:
-                clearance = hazards.clearance(xs, ys, (ego_half_length_m, ego_half_width_m))
-                # 0 beyond the margin, 1 at contact, then flat: contact is contact
-                closeness = np.clip(1.0 - clearance / margin, 0.0, 1.0)
-                per_hazard = np.max(np.where(clearance <= 0.0, 1.0, cfg.near_miss_weight * closeness**2) * decay, axis=1)
-                risk = float(np.sum(hazards.weights * per_hazard))
-                min_clearance = float(clearance.min())
-                near = np.nonzero((clearance < 0.8).any(axis=0))[0]
-                min_ttc = float(times[near[0]]) if len(near) else 10.0
-                if min_clearance <= 0.0:
-                    # Nothing is contact-free here: prefer the slower impact
-                    k = int(np.nonzero((clearance <= 0.0).any(axis=0))[0][0])
-                    risk += 0.02 * float(vs[k])
+    lattice = [
+        (lat_off, scale, decel, brake_s, _ego_rollout(v0, scale, decel, lat_off, n_steps, dt_s, brake_s))
+        for lat_off in cfg.lateral_offsets
+        for scale, decel, brake_s in profiles
+    ]
+    if road is not None:
+        # One batched query for the whole lattice: far quicker than one per candidate
+        all_x = np.concatenate([r[0] for *_, r in lattice])
+        all_y = np.concatenate([r[1] for *_, r in lattice])
+        off_road = road.off_road_m(all_x, all_y, ego_half_width_m).reshape(len(lattice), -1).max(axis=1)
+        oncoming = road.in_oncoming(all_x, all_y).reshape(len(lattice), -1).any(axis=1)
+    crossing = []
+    if hazards is not None:
+        # People who never come near any candidate path cannot be cut up
+        reach = max(abs(o) for o in cfg.lateral_offsets) + ego_half_width_m + 2.0
+        crossing = [
+            h
+            for h in np.nonzero(hazards.pedestrian)[0]
+            if (np.abs(hazards.positions[h, :, 1]) < reach).any() and hazards.positions[h, :, 0].max() > 0.0
+        ]
 
-            action = "yield" if brake_s and abs(lat_off) <= 0.5 else _action_name(lat_off, scale, decel)
-            cost = (
-                cfg.risk_weight * risk
-                + 2.2 * abs(lat_off)
-                + 1.6 * abs(v0 * (1.0 - scale))
-                + 0.8 * decel * brake_s
-                + 0.05 * max_jerk
-                + (8.0 if action == "emergency_brake" else 0.0)
-            )
-            candidates.append(
-                PlannedTrajectory(
-                    waypoints=[
-                        (round(float(x), 2), round(float(y), 2), round(float(v), 2))
-                        for x, y, v in zip(xs, ys, vs)
-                    ],
-                    lateral_offset_m=lat_off,
-                    target_speed_mps=round(v0 * scale, 2),
-                    min_ttc_s=round(min(min_ttc, 10.0), 2),
-                    min_clearance_m=round(max(-5.0, min(min_clearance, 50.0)), 2),
-                    max_jerk_mps3=round(max_jerk, 2),
-                    action=action,
-                    is_safe=min_clearance > 0.0,
-                    cost=round(cost, 3),
+    candidates: list[PlannedTrajectory] = []
+    for i, (lat_off, scale, decel, brake_s, (xs, ys, vs, max_jerk)) in enumerate(lattice):
+        risk, min_clearance, min_ttc = 0.0, 50.0, 10.0
+        if hazards is not None:
+            clearance = hazards.clearance(xs, ys, ego_half)
+            # 0 beyond the margin, 1 at contact, then flat: contact is contact
+            closeness = np.clip(1.0 - clearance / margin, 0.0, 1.0)
+            per_hazard = np.max(np.where(clearance <= 0.0, 1.0, cfg.near_miss_weight * closeness**2) * decay, axis=1)
+            risk = float(np.sum(hazards.weights * per_hazard))
+            min_clearance = float(clearance.min())
+            near = np.nonzero((clearance < 0.8).any(axis=0))[0]
+            min_ttc = float(times[near[0]]) if len(near) else 10.0
+            if min_clearance <= 0.0:
+                # Nothing is contact-free here: prefer the slower impact
+                k = int(np.nonzero((clearance <= 0.0).any(axis=0))[0][0])
+                risk += 0.02 * float(vs[k])
+
+        action = "yield" if brake_s and abs(lat_off) <= 0.5 else _action_name(lat_off, scale, decel)
+        rules = 0.0
+        if road is not None:
+            if off_road[i] > 0.15:
+                rules += cfg.off_road_weight
+            rules += cfg.oncoming_weight * float(oncoming[i])
+            rules += cfg.speeding_weight * float(vs.max() > max(road.speed_limit_mps, v0) + 0.1)
+        if hazards is not None:
+            pushing_in = sum(
+                float(hazards.weights[h])
+                for h in crossing
+                if fails_to_yield(
+                    xs, ys, v0, hazards.positions[h], float(hazards.half_sizes[h].max()), ego_half
                 )
             )
+            rules += cfg.yield_weight * min(1.0, pushing_in)
+        cost = (
+            cfg.risk_weight * risk
+            + rules
+            + 2.2 * abs(lat_off)
+            + cfg.progress_weight * abs(v0 * (1.0 - scale))
+            + 0.8 * decel * brake_s
+            + 0.05 * max_jerk
+            + (8.0 if action == "emergency_brake" else 0.0)
+        )
+        candidates.append(
+            PlannedTrajectory(
+                waypoints=[
+                    (round(float(x), 2), round(float(y), 2), round(float(v), 2))
+                    for x, y, v in zip(xs, ys, vs)
+                ],
+                lateral_offset_m=lat_off,
+                target_speed_mps=round(v0 * scale, 2),
+                min_ttc_s=round(min(min_ttc, 10.0), 2),
+                min_clearance_m=round(max(-5.0, min(min_clearance, 50.0)), 2),
+                max_jerk_mps3=round(max_jerk, 2),
+                action=action,
+                is_safe=min_clearance > 0.0,
+                cost=round(cost, 3),
+            )
+        )
 
     candidates.sort(key=lambda c: c.cost)
     return candidates[0], candidates

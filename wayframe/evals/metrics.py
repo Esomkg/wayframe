@@ -11,11 +11,14 @@ from wayframe.forecasting.runtime import DEFAULT_ONNX_PATH, ONNXMotionForecaster
 from wayframe.perception.scenes import generate_urban_scenes, scene_ground_truth
 from wayframe.perception.tracker import bev_iou_oriented
 from wayframe.planner.frenet import obstacle_to_box, plan_ego_trajectory
+from wayframe.planner.rules import RoadModel, fails_to_yield, is_pedestrian
 from wayframe.schema import CounterfactualObstacle, DrivingScene, OrientedBox3D, PlannedTrajectory
 
 FORECAST_STEP_S = 0.2
 FORECAST_STEPS = 25
 MATCH_DIST_M = 2.2
+EGO_HALF_M = (2.3, 0.98)
+OFF_ROAD_TOLERANCE_M = 0.15
 
 
 def evaluate_forecasting_metrics(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict:
@@ -162,6 +165,26 @@ def _plan_collides(
     return False
 
 
+def _cuts_up_pedestrian(
+    scene: DrivingScene, frame_idx: int, plan: PlannedTrajectory, injected: list[OrientedBox3D]
+) -> bool:
+    """True if the plan goes ahead of a real pedestrian it could have stopped for."""
+    frame = scene.frames[frame_idx]
+    ahead = [
+        _boxes_at(scene.scene_id, frame.ego_pose, frame.timestamp_s, (k + 1) * FORECAST_STEP_S, injected)
+        for k in range(len(plan.waypoints))
+    ]
+    xs, ys, _ = np.array(plan.waypoints).T
+    v0 = math.hypot(frame.ego_pose.vx, frame.ego_pose.vy)
+    return any(
+        fails_to_yield(
+            xs, ys, v0, np.array([(step[n].x, step[n].y) for step in ahead]), 0.5 * box.length, EGO_HALF_M
+        )
+        for n, box in enumerate(ahead[0])
+        if is_pedestrian(box.agent_class)
+    )
+
+
 def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str, float]:
     """Check planned ego paths against the agents' true future positions.
 
@@ -180,7 +203,7 @@ def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str
     ) -> tuple[PlannedTrajectory, list[PlannedTrajectory]]:
         frame = scene.frames[idx]
         forecasts = forecaster.forecast_scene_frame(scene, idx, extra_agents=injected)
-        return plan_ego_trajectory(frame.ego_pose, forecasts, list(frame.tracked_boxes) + injected)
+        return plan_ego_trajectory(frame.ego_pose, forecasts, list(frame.tracked_boxes) + injected, hd_map=scene.hd_map)
 
     scenarios = [
         ("sf-market-intersection", 14, None),
@@ -201,12 +224,13 @@ def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str
         ),
         ("soma-construction-zone", 15, None),
     ]
-    safe_count = 0
+    safe_count = scenario_cut_up = 0
     min_clearances = []
     for scene_id, frame_idx, obs in scenarios:
         injected = [obstacle_to_box(obs)] if obs is not None else []
         plan, _ = plan_for(scenes[scene_id], frame_idx, injected)
         safe_count += not _plan_collides(scenes[scene_id], frame_idx, plan, injected)
+        scenario_cut_up += _cuts_up_pedestrian(scenes[scene_id], frame_idx, plan, injected)
         min_clearances.append(plan.min_clearance_m)
 
     # Reported only: the jaywalker appears closer, with a car turning across the ego lane and another
@@ -221,7 +245,8 @@ def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str
     stress_plan, _ = plan_for(stress_scene, stress_idx, stress)
     stress_collided = _plan_collides(stress_scene, stress_idx, stress_plan, stress)
 
-    checked = collided = unavoidable = 0
+    checked = collided = unavoidable = off_road = cut_up = 0
+    progress: list[float] = []
     for scene in scenes.values():
         for idx, frame in enumerate(scene.frames):
             here = frame.ego_pose.model_copy(update={"x": 0.0, "y": 0.0})
@@ -230,6 +255,12 @@ def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str
                 continue
             checked += 1
             plan, candidates = plan_for(scene, idx, [])
+            xs, ys, _ = np.array(plan.waypoints).T
+            road = RoadModel.from_map(scene.hd_map, frame.ego_pose)
+            if road is not None:
+                off_road += bool(road.off_road_m(xs, ys, EGO_HALF_M[1]).max() > OFF_ROAD_TOLERANCE_M)
+            cut_up += _cuts_up_pedestrian(scene, idx, plan, [])
+            progress.append(xs[-1] / max(1.0, frame.ego_pose.vx * FORECAST_STEP_S * FORECAST_STEPS))
             if _plan_collides(scene, idx, plan, []):
                 collided += 1
                 unavoidable += all(_plan_collides(scene, idx, c, []) for c in candidates)
@@ -243,6 +274,11 @@ def evaluate_closed_loop_safety(onnx_path: Path = DEFAULT_ONNX_PATH) -> dict[str
         "all_frames_checked": checked,
         "all_frames_collided": collided,
         "all_frames_unavoidable": unavoidable,
+        "all_frames_off_road": off_road,
+        "all_frames_failed_to_yield": cut_up,
+        "scenarios_failed_to_yield": scenario_cut_up,
+        # Distance covered as a share of holding the current speed: stops "never move" from passing
+        "mean_progress": round(float(np.mean(progress)), 3),
         "all_frames_collision_rate": round(collided / checked, 4),
     }
 

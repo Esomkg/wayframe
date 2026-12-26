@@ -99,7 +99,9 @@ def scene_frame(scene_id: str, frame_idx: int) -> dict:
     frame = scene.frames[frame_idx]
     forecaster = get_forecaster()
     forecasts = forecaster.forecast_scene_frame(scene, frame_idx)
-    plan, candidates = plan_ego_trajectory(frame.ego_pose, forecasts, frame.tracked_boxes)
+    plan, candidates = plan_ego_trajectory(
+        frame.ego_pose, forecasts, frame.tracked_boxes, hd_map=scene.hd_map
+    )
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     return {
@@ -132,12 +134,16 @@ def run_counterfactual(scene_id: str, frame_idx: int, req: CounterfactualRequest
     forecaster = get_forecaster()
 
     base_forecasts = forecaster.forecast_scene_frame(scene, frame_idx)
-    base_plan, _ = plan_ego_trajectory(frame.ego_pose, base_forecasts, frame.tracked_boxes)
+    base_plan, _ = plan_ego_trajectory(
+        frame.ego_pose, base_forecasts, frame.tracked_boxes, hd_map=scene.hd_map
+    )
 
     extra_boxes = [obstacle_to_box(obs) for obs in req.obstacles]
     cf_forecasts = forecaster.forecast_scene_frame(scene, frame_idx, extra_agents=extra_boxes)
     all_boxes = list(frame.tracked_boxes) + extra_boxes
-    cf_plan, cf_candidates = plan_ego_trajectory(frame.ego_pose, cf_forecasts, all_boxes)
+    cf_plan, cf_candidates = plan_ego_trajectory(
+        frame.ego_pose, cf_forecasts, all_boxes, hd_map=scene.hd_map
+    )
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     get_store().save_replay(

@@ -195,18 +195,39 @@ class AB3DMOTTracker:
         min_hits: int = 2,
         max_center_dist: float = 4.0,
         coast_min_hits: int = 4,
+        max_hidden_age: int = 25,
     ) -> None:
         self.dt = dt
         self.max_age = max_age
         self.min_hits = min_hits
         self.max_center_dist = max_center_dist
         self.coast_min_hits = coast_min_hits
+        self.max_hidden_age = max_hidden_age
         self._next_id = 1
         self._tracks: list[KalmanBoxTrack] = []
 
     def reset(self) -> None:
         self._next_id = 1
         self._tracks = []
+
+    def _is_hidden(self, track: KalmanBoxTrack, detections: list[OrientedBox3D]) -> bool:
+        """True if a slow, established agent sits inside a larger detection.
+
+        Two agents side by side can merge into one blob. The smaller one is still there, so it must
+        not be forgotten until the blob moves away from it.
+        """
+        box = track.to_box()
+        if track.hits < self.coast_min_hits or math.hypot(box.vx, box.vy) > 2.5:
+            return False
+        area = box.length * box.width
+        for det in detections:
+            det_area = det.length * det.width
+            if det_area <= 1.5 * area or math.hypot(det.x - box.x, det.y - box.y) > 8.0:
+                continue
+            iou = bev_iou_oriented(box, det)
+            if iou * (area + det_area) / (1.0 + iou) > 0.4 * area:
+                return True
+        return False
 
     def step(self, detections: list[OrientedBox3D]) -> list[OrientedBox3D]:
         """Predict existing tracks, associate detections via Hungarian algorithm, and update."""
@@ -239,7 +260,12 @@ class AB3DMOTTracker:
                 self._tracks.append(KalmanBoxTrack(tid, dbox, dt=self.dt))
 
         # Prune dead tracks
-        self._tracks = [t for t in self._tracks if t.time_since_update <= self.max_age]
+        self._tracks = [
+            t
+            for t in self._tracks
+            if t.time_since_update <= self.max_age
+            or (t.time_since_update <= self.max_hidden_age and self._is_hidden(t, detections))
+        ]
 
         # Return confirmed tracks (or all tracks on initial frame warm-up)
         return [
