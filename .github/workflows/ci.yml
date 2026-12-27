@@ -28,19 +28,33 @@ jobs:
 
   web-build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Install & build 3D WebGL Studio
-        if: hashFiles('web/package.json') != ''
+        working-directory: web
         run: |
           npm ci
           npm run build
+      - name: Check for known vulnerabilities
+        working-directory: web
+        run: npm audit --omit=dev --audit-level=high
+      - name: Open the studio in a real browser
+        run: |
+          pip install fastapi mangum pydantic numpy scipy onnxruntime boto3 uvicorn playwright
+          playwright install --with-deps chromium
+          python -m uvicorn wayframe.api.app:app --port 8000 &
+          (cd web && npm start) &
+          for _ in $(seq 60); do
+            curl -fs http://localhost:3000/api/scenes >/dev/null && break
+            sleep 1
+          done
+          python scripts/check_studio.py
 
   lambda-package:
     runs-on: ubuntu-latest
