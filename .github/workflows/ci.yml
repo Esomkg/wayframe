@@ -41,3 +41,29 @@ jobs:
         run: |
           npm ci
           npm run build
+
+  lambda-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the Lambda package
+        run: |
+          pip install numpy scipy pydantic boto3
+          ./scripts/build_lambda.sh
+      - name: Run it like Lambda does
+        run: python -I scripts/check_lambda.py dist/lambda_pkg
+
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -diff
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate

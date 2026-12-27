@@ -1,6 +1,6 @@
 # Wayframe
 
-Waymo-style **3D Autonomous Perception, VectorNet/MTR Multi-Modal Motion Forecasting, Counterfactual Replanning, and 3D WebGL Telemetry Studio** built for a **$0/mo AWS Free-Tier + ONNX** stack.
+Waymo-style **3D Autonomous Perception, VectorNet/MTR Multi-Modal Motion Forecasting, Counterfactual Replanning, and 3D WebGL Telemetry Studio** built for a **low-cost AWS serverless + ONNX** stack.
 
 ## Architecture
 
@@ -31,7 +31,7 @@ Waymo-style **3D Autonomous Perception, VectorNet/MTR Multi-Modal Motion Forecas
 └───────────────────────────┬────────────────────────────┘
                             ▼
 ┌────────────────────────────────────────────────────────┐
-│ 4. $0/mo AWS Serverless + 3D WebGL Studio (web/, infra)│
+│ 4. AWS Serverless + 3D WebGL Studio (web/, infra)      │
 │  • FastAPI + Mangum AWS Lambda (ONNX Runtime)          │
 │  • DynamoDB (Replays/Evals) + S3 + CloudFront OAC      │
 │  • Next.js + React Three Fiber / Three.js 60 FPS UI    │
@@ -94,10 +94,20 @@ pytest
 ruff check wayframe tests
 ```
 
-## $0/mo AWS Serverless Deployment (`infra/terraform/` + `scripts/deploy_aws.sh`)
+## AWS Deployment (`infra/terraform/` + `scripts/deploy_aws.sh`)
 
-Builds `dist/wayframe-lambda.zip` (FastAPI + Mangum + ONNX Runtime), provisions S3 + CloudFront OAC, AWS Lambda + Function URL, and DynamoDB on-demand via Terraform, then builds and syncs the static 3D WebGL Studio to S3:
+You need an AWS account, plus `terraform`, the `aws` CLI (signed in), `npm`, `zip`, and the Python environment from the Quickstart.
 
 ```bash
 ./scripts/deploy_aws.sh
 ```
+
+It builds the Lambda package, shows Terraform's plan and waits for you to type `yes`, then publishes the studio to S3 and CloudFront. To remove everything:
+
+```bash
+cd infra/terraform && terraform destroy
+```
+
+- **Cost:** meant to stay within AWS's always-free Lambda, DynamoDB and CloudFront allowances for light use. S3 storage is only free through new-account credits, and costs cents a month otherwise. Set a billing alert: the API is public, so heavy traffic would cost money.
+- **State:** Terraform records what it created in `infra/terraform/terraform.tfstate`, which git ignores. Keep that file, or `terraform destroy` will not know what to remove.
+- **Check the package without AWS:** `./scripts/build_lambda.sh`, then `python3.12 -I scripts/check_lambda.py dist/lambda_pkg` with `boto3` installed. CI runs this on every pull request.

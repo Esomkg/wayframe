@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 import uuid
@@ -9,6 +10,10 @@ from decimal import Decimal
 from typing import Any
 
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
+
+logger = logging.getLogger(__name__)
+REPLAY_TTL_S = 30 * 24 * 3600
 
 
 def _to_ddb(obj: Any) -> Any:
@@ -55,7 +60,12 @@ class TelemetryStore:
             **record,
         }
         if self._table is not None:
-            self._table.put_item(Item=_to_ddb(item))
+            item["expires_at"] = int(time.time()) + REPLAY_TTL_S
+            try:
+                self._table.put_item(Item=_to_ddb(item))
+            except (BotoCoreError, ClientError):
+                # History is a nice-to-have: never fail a replan because it could not be saved
+                logger.exception("Could not save replay")
         else:
             self._memory.insert(0, item)
             self._memory = self._memory[:50]

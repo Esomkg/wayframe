@@ -6,7 +6,7 @@ import json
 import time
 from functools import lru_cache
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from mangum import Mangum
 from pydantic import BaseModel, Field
@@ -185,7 +185,7 @@ def get_eval_reports() -> dict:
 
 
 @app.get("/api/replays")
-def list_replays(limit: int = 20) -> dict:
+def list_replays(limit: int = Query(default=20, ge=1, le=50)) -> dict:
     return {"backend": get_store().backend, "replays": get_store().list_replays(limit=limit)}
 
 
