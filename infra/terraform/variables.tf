@@ -15,3 +15,9 @@ variable "lambda_zip_path" {
   type        = string
   default     = "../../dist/wayframe-lambda.zip"
 }
+
+variable "lambda_max_concurrency" {
+  description = "Most copies of the API that may run at once (-1 for no cap). A cap limits runaway cost, but AWS refuses one on new accounts, whose total limit is only 10"
+  type        = number
+  default     = -1
+}

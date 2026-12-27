@@ -100,12 +100,20 @@ resource "aws_s3_bucket_policy" "studio" {
   policy = data.aws_iam_policy_document.studio_s3_policy.json
 }
 
-# 3. DynamoDB On-Demand Table for Counterfactual Replays & Eval Runs (Free Tier: 25 GB)
+# 3. DynamoDB table for counterfactual replays. Provisioned, because the always-free allowance
+# (25 read + 25 write units) does not cover on-demand requests. Old replays expire after 30 days.
 resource "aws_dynamodb_table" "telemetry" {
-  name         = "${var.project_name}-telemetry"
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "pk"
-  range_key    = "sk"
+  name           = "${var.project_name}-telemetry"
+  billing_mode   = "PROVISIONED"
+  read_capacity  = 5
+  write_capacity = 5
+  hash_key       = "pk"
+  range_key      = "sk"
+
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
 
   attribute {
     name = "pk"
@@ -175,23 +183,29 @@ resource "aws_s3_object" "lambda_pkg" {
   bucket = aws_s3_bucket.lambda_artifacts.id
   key    = "wayframe-lambda.zip"
   source = var.lambda_zip_path
-  etag   = fileexists(var.lambda_zip_path) ? filemd5(var.lambda_zip_path) : null
+  # Not etag: S3 uploads a file this size in parts, so its etag never matches the file's MD5
+  source_hash = fileexists(var.lambda_zip_path) ? filemd5(var.lambda_zip_path) : null
 }
 
 resource "aws_lambda_function" "api" {
-  function_name    = "${var.project_name}-api"
-  role             = aws_iam_role.lambda.arn
-  handler          = "wayframe.api.app.handler"
-  runtime          = "python3.11"
-  memory_size      = 1024
-  timeout          = 15
+  function_name = "${var.project_name}-api"
+  role          = aws_iam_role.lambda.arn
+  handler       = "wayframe.api.app.handler"
+  runtime       = "python3.12" # ONNX Runtime wheels need the newer glibc that 3.12 runs on
+  memory_size   = 1024
+  timeout       = 15
+
+  # Caps how much a public endpoint can cost. -1 means no cap; see variables.tf
+  reserved_concurrent_executions = var.lambda_max_concurrency
+
   s3_bucket        = aws_s3_bucket.lambda_artifacts.id
   s3_key           = aws_s3_object.lambda_pkg.key
   source_code_hash = fileexists(var.lambda_zip_path) ? filebase64sha256(var.lambda_zip_path) : null
 
   environment {
     variables = {
-      WAYFRAME_DDB_TABLE = aws_dynamodb_table.telemetry.name
+      WAYFRAME_DDB_TABLE   = aws_dynamodb_table.telemetry.name
+      WAYFRAME_SCENE_CACHE = "/var/task/artifacts/scenes.json.gz"
     }
   }
 
@@ -202,4 +216,36 @@ resource "aws_lambda_function_url" "api" {
   function_name      = aws_lambda_function.api.function_name
   authorization_type = "NONE"
   # CORS headers are emitted exclusively by FastAPI CORSMiddleware to avoid duplicate headers
+}
+
+# A public function URL needs two permissions since October 2025: one to call the URL, and one to
+# invoke the function through it. Without the second, every request returns 403.
+resource "aws_lambda_permission" "url_public" {
+  statement_id           = "PublicFunctionUrl"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = aws_lambda_function.api.function_name
+  principal              = "*"
+  function_url_auth_type = "NONE"
+}
+
+# The 5.x AWS provider cannot set InvokedViaFunctionUrl, and leaving it out would let any AWS
+# account invoke the function directly. CloudFormation can set it, so this one goes through a stack.
+resource "aws_cloudformation_stack" "url_invoke" {
+  name = "${var.project_name}-url-invoke-${random_id.suffix.hex}"
+
+  template_body = jsonencode({
+    Resources = {
+      InvokeViaUrl = {
+        Type = "AWS::Lambda::Permission"
+        Properties = {
+          FunctionName          = aws_lambda_function.api.arn
+          Action                = "lambda:InvokeFunction"
+          Principal             = "*"
+          InvokedViaFunctionUrl = true
+        }
+      }
+    }
+  })
+
+  depends_on = [aws_lambda_function_url.api]
 }

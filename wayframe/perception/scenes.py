@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import gzip
+import json
 import math
+import os
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
-from wayframe.perception.lidar import run_lidar_perception
-from wayframe.perception.tracker import AB3DMOTTracker
 from wayframe.schema import (
     AgentClass,
     Crosswalk,
@@ -137,6 +138,10 @@ def build_scene(
     dt_s: float = 0.1,
     seed: int = 42,
 ) -> DrivingScene:
+    # Imported here because these need SciPy, which the deployed API does not ship
+    from wayframe.perception.lidar import run_lidar_perception
+    from wayframe.perception.tracker import AB3DMOTTracker
+
     rng = np.random.default_rng(seed)
     tracker = AB3DMOTTracker(dt=dt_s, max_age=6, min_hits=1)
     frames: list[SceneFrame] = []
@@ -420,9 +425,24 @@ def _scene_construction_zone() -> DrivingScene:
     )
 
 
+SCENE_CACHE_ENV = "WAYFRAME_SCENE_CACHE"
+
+
+def export_scenes(path: str | Path) -> None:
+    """Write all scenes to a gzipped JSON file, for servers that should not run perception."""
+    payload = [s.model_dump(mode="json") for s in generate_urban_scenes().values()]
+    with gzip.open(path, "wt", encoding="utf-8") as fh:
+        json.dump(payload, fh, separators=(",", ":"))
+
+
 @lru_cache(maxsize=1)
 def generate_urban_scenes() -> dict[str, DrivingScene]:
-    """Generate and cache all 4 deterministic 3D driving scenarios."""
+    """Return all 4 deterministic scenes, from the prebuilt file if WAYFRAME_SCENE_CACHE is set."""
+    prebuilt = os.getenv(SCENE_CACHE_ENV)
+    if prebuilt:
+        with gzip.open(prebuilt, "rt", encoding="utf-8") as fh:
+            loaded = [DrivingScene.model_validate(s) for s in json.load(fh)]
+        return {s.scene_id: s for s in loaded}
     scenes = [
         _scene_sf_intersection(),
         _scene_highway_merge(),
@@ -442,6 +462,8 @@ def get_scene(scene_id: str) -> DrivingScene:
 def scene_ground_truth(scene_id: str, t: float) -> list[OrientedBox3D]:
     """True agent boxes in world coordinates at time `t` (seconds) of a named scene."""
     get_scene(scene_id)
+    if scene_id not in _SCENE_SCRIPTS:
+        raise RuntimeError(f"Scene scripts are not loaded: unset {SCENE_CACHE_ENV} to evaluate")
     return _SCENE_SCRIPTS[scene_id](t)[1]
 
 
