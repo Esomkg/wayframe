@@ -65,7 +65,12 @@ function CameraRig({ preset }: { preset: CameraPreset }) {
     camera.position.lerp(desiredPos.current, t);
     controlsRef.current.target.lerp(desiredTarget.current, t);
     controlsRef.current.update();
-    if (camera.position.distanceTo(desiredPos.current) < 0.12) {
+    // Wait for the aim as well as the position: the first view starts in position, so checking only
+    // that would stop the camera before it had turned to face the scene.
+    if (
+      camera.position.distanceTo(desiredPos.current) < 0.12 &&
+      controlsRef.current.target.distanceTo(desiredTarget.current) < 0.12
+    ) {
       transitioning.current = false;
     }
   });
