@@ -100,10 +100,12 @@ ruff check wayframe tests
 
 GitHub's machines do the work, and no AWS keys are stored.
 
+**To be sure of paying nothing, use an AWS account on the Free plan.** On the Paid plan nothing can guarantee $0: light use should cost a few cents a month at most, but the API is public and billing alerts do not stop spending.
+
 1. **Once:** sign in to the AWS console, open CloudShell (the `>_` icon), and run this with your own email for billing alerts:
 
    ```bash
-   curl -fsSLO https://raw.githubusercontent.com/Esomkg/wayframe/main/infra/bootstrap/github-deploy.yaml && aws cloudformation deploy --region eu-west-2 --stack-name wayframe-deployer --template-file github-deploy.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides AlertEmail=you@example.com && aws sts get-caller-identity --query Account --output text
+   curl -fsSLO https://raw.githubusercontent.com/Esomkg/wayframe/main/infra/bootstrap/github-deploy.yaml && aws cloudformation deploy --region eu-north-1 --stack-name wayframe-deployer --template-file github-deploy.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides AlertEmail=you@example.com && aws sts get-caller-identity --query Account --output text
    ```
 
    It prints your 12-digit AWS account ID.

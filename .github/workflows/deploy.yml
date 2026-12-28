@@ -24,7 +24,7 @@ concurrency:
   group: deploy
 
 env:
-  AWS_REGION: eu-west-2
+  AWS_REGION: eu-north-1
 
 jobs:
   deploy:

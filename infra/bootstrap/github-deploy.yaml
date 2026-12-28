@@ -10,7 +10,7 @@ Parameters:
     AllowedPattern: "[^@ ]+@[^@ ]+[.][^@ ]+"
   MonthlyBudgetUsd:
     Type: Number
-    Default: 5
+    Default: 1
     Description: Monthly spend, in US dollars, that triggers alerts. It does not stop spending
   GitHubSubject:
     Type: String
@@ -154,7 +154,8 @@ Resources:
         TimeUnit: MONTHLY
         BudgetLimit: {Amount: !Ref MonthlyBudgetUsd, Unit: USD}
       NotificationsWithSubscribers:
-        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 20}
+        # 1% of the $1 default: an email at the first cent
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 1}
           Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
         - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100}
           Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
