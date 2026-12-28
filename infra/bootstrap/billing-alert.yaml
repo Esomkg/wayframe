@@ -1,0 +1,26 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Emails you when this AWS account starts to cost money. It does not stop spending.
+
+# Deploy to us-east-1: AWS does not offer budgets as a template resource in every region. The budget
+# itself covers the whole account, wherever the spending happens.
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Where to send billing alerts
+    AllowedPattern: "[^@ ]+@[^@ ]+[.][^@ ]+"
+
+Resources:
+  Budget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: wayframe-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: {Amount: 1, Unit: USD}
+      NotificationsWithSubscribers:
+        # 1% of $1: an email as soon as spending passes one cent
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 1}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+        - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]

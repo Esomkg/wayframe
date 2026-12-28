@@ -1,0 +1,143 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  One-time setup that lets the wayframe repository's main branch deploy itself from GitHub Actions.
+  No AWS keys are created or stored: GitHub proves who it is and gets a short-lived sign-in.
+
+Parameters:
+  GitHubSubject:
+    Type: String
+    # Repositories created after 15 July 2026 identify themselves with owner and repository IDs
+    Default: repo:Esomkg@186679751/wayframe@1507858106:ref:refs/heads/main
+    Description: The only GitHub identity allowed to deploy
+  CreateGitHubProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Set to false if this AWS account already trusts GitHub Actions
+
+Conditions:
+  NeedsProvider: !Equals [!Ref CreateGitHubProvider, "true"]
+
+Resources:
+  GitHubProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: NeedsProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  # Terraform's record of what it created. Kept if this stack is deleted.
+  StateBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub wayframe-tfstate-${AWS::AccountId}-${AWS::Region}
+      VersioningConfiguration: {Status: Enabled}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  # The most the deployed API can ever be allowed to do, whatever a later deploy asks for
+  ApiBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: wayframe-api-boundary
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/wayframe-*
+          - Effect: Allow
+            Action: [dynamodb:PutItem, dynamodb:GetItem, dynamodb:Query]
+            Resource: !Sub arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/wayframe-*
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: wayframe-github-deploy
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRoleWithWebIdentity
+            Principal:
+              Federated: !If
+                - NeedsProvider
+                - !Ref GitHubProvider
+                - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GitHubSubject
+      Policies:
+        - PolicyName: deploy-wayframe
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WayframeResourcesOnly
+                Effect: Allow
+                Action: [s3:*, dynamodb:*, lambda:*, logs:*, cloudformation:*]
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::wayframe-*
+                  - !Sub arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/wayframe-*
+                  - !Sub arn:${AWS::Partition}:lambda:*:${AWS::AccountId}:function:wayframe-*
+                  - !Sub arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/wayframe-*
+                  - !Sub arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/wayframe-url-invoke-*
+              - Sid: ActionsAwsCannotLimitByName
+                Effect: Allow
+                Action:
+                  - logs:DescribeLogGroups
+                  - cloudfront:CreateDistribution
+                  - cloudfront:GetDistribution
+                  - cloudfront:GetDistributionConfig
+                  - cloudfront:UpdateDistribution
+                  - cloudfront:DeleteDistribution
+                  - cloudfront:CreateInvalidation
+                  - cloudfront:GetInvalidation
+                  - cloudfront:TagResource
+                  - cloudfront:UntagResource
+                  - cloudfront:ListTagsForResource
+                  - cloudfront:CreateOriginAccessControl
+                  - cloudfront:GetOriginAccessControl
+                  - cloudfront:GetOriginAccessControlConfig
+                  - cloudfront:UpdateOriginAccessControl
+                  - cloudfront:DeleteOriginAccessControl
+                Resource: "*"
+              - Sid: ManageApiRole
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:DeleteRole
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:GetRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:DetachRolePolicy
+                  - iam:ListInstanceProfilesForRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/wayframe-lambda-role-*
+              - Sid: GrantToApiRoleOnlyWithinBoundary
+                Effect: Allow
+                Action: [iam:CreateRole, iam:PutRolePolicy, iam:AttachRolePolicy]
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/wayframe-lambda-role-*
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: !Ref ApiBoundary
+              - Sid: GiveApiRoleToLambdaOnly
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/wayframe-lambda-role-*
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: lambda.amazonaws.com
+
+Outputs:
+  AccountId:
+    Description: Type this into the Deploy form on GitHub
+    Value: !Ref AWS::AccountId
