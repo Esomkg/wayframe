@@ -81,3 +81,13 @@ jobs:
       - run: terraform fmt -check -diff
       - run: terraform init -backend=false -input=false
       - run: terraform validate
+
+  cloudshell-deploy:
+    # The same Linux as AWS CloudShell
+    runs-on: ubuntu-latest
+    container: amazonlinux:2023
+    steps:
+      - run: dnf install -y -q git python3 tar gzip findutils
+      - uses: actions/checkout@v4
+      - name: Fetch Terraform and validate, without AWS
+        run: ./scripts/deploy_cloudshell.sh check

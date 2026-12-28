@@ -96,23 +96,19 @@ ruff check wayframe tests
 
 ## AWS Deployment
 
-### From GitHub (nothing to install)
+### From your browser (nothing to install)
 
-GitHub's machines do the work, and no AWS keys are stored.
+Sign in to the AWS console, open CloudShell (the `>_` icon) and run:
 
-**To be sure of paying nothing, use an AWS account on the Free plan.** On the Paid plan nothing can guarantee $0: light use should cost a few cents a month at most, but the API is public and billing alerts do not stop spending.
+```bash
+rm -rf wayframe && git clone --depth 1 https://github.com/Esomkg/wayframe.git && ./wayframe/scripts/deploy_cloudshell.sh
+```
 
-1. **Once:** sign in to the AWS console, open CloudShell (the `>_` icon), and run this with your own email for billing alerts:
+It shows what it will create and waits for you to type `yes`, then prints the site's address. Run it again at any time to update the site. Add `plan` to see the changes without making them (it only creates the private bucket below), or `destroy` to remove the site.
 
-   ```bash
-   git clone https://github.com/Esomkg/wayframe.git && ./wayframe/infra/bootstrap/setup.sh you@example.com
-   ```
-
-   It prints your 12-digit AWS account ID.
-2. On GitHub, open **Actions > Deploy > Run workflow**, enter the account ID and choose `plan` to see what would be created.
-3. Run it again with `deploy`. The run's summary page shows the live address. Choose `destroy` to remove the site.
-
-This repository is public, so its workflow logs are too. The account ID is masked in them.
+- **Region:** `eu-north-1` (Stockholm). Accounts from AWS's newer project-based sign-up only allow the region picked at sign-up. To use another: `TF_VAR_aws_region=eu-west-2 ./wayframe/scripts/deploy_cloudshell.sh`, every time.
+- **To be sure of paying nothing, use an AWS account on the Free plan.** On the Paid plan nothing can guarantee $0: light use should cost a few cents a month at most, but the API is public.
+- **How it works:** GitHub builds the site after each change to `main` (the `deploy-bundle` release), so CloudShell only has to download it. Terraform's record is kept in a private `wayframe-tfstate-*` bucket, because CloudShell forgets files.
 
 ### From your own computer
 

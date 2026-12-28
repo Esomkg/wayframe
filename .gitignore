@@ -14,6 +14,7 @@ web/out/
 web/.env*.local
 .terraform/
 *.tfstate
+*_override.tf
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
