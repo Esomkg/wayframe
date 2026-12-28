@@ -76,10 +76,10 @@ def _drop_collinear(pts: np.ndarray, tol: float = 1e-3) -> np.ndarray:
 
 def _segment_distance(points: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Distance (P, S) from each point to each segment."""
-    ab = b - a
-    ap = points[:, None, :] - a[None]
-    t = np.clip((ap * ab).sum(-1) / np.maximum((ab * ab).sum(-1), 1e-9), 0.0, 1.0)
-    return np.linalg.norm(ap - t[..., None] * ab, axis=-1)
+    abx, aby = b[:, 0] - a[:, 0], b[:, 1] - a[:, 1]
+    apx, apy = points[:, :1] - a[:, 0], points[:, 1:] - a[:, 1]
+    t = np.clip((apx * abx + apy * aby) / np.maximum(abx * abx + aby * aby, 1e-9), 0.0, 1.0)
+    return np.hypot(apx - t * abx, apy - t * aby)
 
 
 def fails_to_yield(
@@ -89,24 +89,25 @@ def fails_to_yield(
     ped_path: np.ndarray,
     ped_half_m: float,
     ego_half: tuple[float, float],
-) -> bool:
-    """True if the car goes ahead of a person who is in, or about to enter, its path.
+) -> np.ndarray:
+    """Which of the car's paths, (C, T) or a single (T,), go ahead of a person who is in, or about to enter, them.
 
     The car must stay behind the person until they are clear. It is excused only when it could not
     have stopped short of them with comfortable braking.
     """
+    xs, ys = np.atleast_2d(xs), np.atleast_2d(ys)
     side = ego_half[1] + ped_half_m + PEDESTRIAN_SIDE_GAP_M
     front = ego_half[0] + ped_half_m + PEDESTRIAN_FRONT_GAP_M
+    ped_x, ped_y = ped_path[:, 0], ped_path[:, 1]
     # Where the car's own path is when level with the person
-    lane_y = np.interp(ped_path[:, 0], xs, ys, left=0.0, right=float(ys[-1]))
-    in_path = np.abs(ped_path[:, 1] - lane_y) < side
-    if not in_path.any():
-        return False
-    last = int(np.nonzero(in_path)[0][-1])
-    gap = float(ped_path[: last + 1][in_path[: last + 1], 0].min()) - front
-    if gap < v0 * v0 / (2.0 * COMFORT_BRAKE_MPS2):
-        return False
-    return bool((xs[: last + 1] > ped_path[: last + 1, 0] - front)[: last + 1].any())
+    lane_y = np.stack([np.interp(ped_x, x, y, left=0.0, right=float(y[-1])) for x, y in zip(xs, ys)])
+    in_path = np.abs(ped_y - lane_y) < side
+    gap = np.where(in_path, ped_x, np.inf).min(axis=1) - front
+    could_stop = gap >= v0 * v0 / (2.0 * COMFORT_BRAKE_MPS2)
+    # Only steps up to the last one with the person in the way count
+    until_clear = np.cumsum(in_path[:, ::-1], axis=1)[:, ::-1] > 0
+    ahead = (until_clear & (xs > ped_x - front)).any(axis=1)
+    return in_path.any(axis=1) & could_stop & ahead
 
 
 def is_pedestrian(cls: AgentClass) -> bool:

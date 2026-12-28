@@ -71,6 +71,7 @@ class ONNXMotionForecaster:
         scene: DrivingScene,
         frame_idx: int,
         extra_agents: list[OrientedBox3D] | None = None,
+        hd_map: HDMap | None = None,
     ) -> list[AgentForecast]:
         """Forecast all tracked agents from their last 10 frames of ego-motion-compensated history."""
         frame = scene.frames[frame_idx]
@@ -86,6 +87,6 @@ class ONNXMotionForecaster:
         return self.forecast_agents(
             agents=agents,
             histories=histories,
-            hd_map=scene.hd_map,
+            hd_map=hd_map or scene.hd_map,
             ego_offset=(frame.ego_pose.x, frame.ego_pose.y),
         )

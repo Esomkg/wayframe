@@ -49,7 +49,7 @@ def test_bad_simulation_requests_are_rejected() -> None:
     url = "/api/scenes/sf-market-intersection/simulate"
     assert client.post(url, json={"obstacles": []}).status_code == 422
     assert client.post(url, json={"obstacles": [cone] * 13}).status_code == 422
-    assert client.post(url, json={"obstacles": [{**cone, "from_frame": 80}]}).status_code == 422
+    assert client.post(url, json={"obstacles": [{**cone, "from_frame": 200}]}).status_code == 422
     assert client.post("/api/scenes/nowhere/simulate", json={"obstacles": [cone]}).status_code == 404
     assert client.get("/api/scenes/nowhere/playback").status_code == 404
 

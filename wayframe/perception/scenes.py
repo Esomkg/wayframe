@@ -454,6 +454,62 @@ def get_scene(scene_id: str) -> DrivingScene:
     return scenes[scene_id]
 
 
+def _agent(track_id: str, x: float, y: float, vx: float = 0.0, vy: float = 0.0) -> OrientedBox3D:
+    """A box of the usual size for the kind of agent named in `track_id`, facing the way it moves."""
+    cls, length, width, height = {
+        "car": (AgentClass.VEHICLE, 4.5, 1.9, 1.5),
+        "van": (AgentClass.VEHICLE, 5.6, 2.1, 2.3),
+        "ped": (AgentClass.PEDESTRIAN, 0.65, 0.65, 1.75),
+        "bike": (AgentClass.CYCLIST, 1.8, 0.7, 1.6),
+    }[track_id.split("-")[1]]
+    return OrientedBox3D(
+        x=round(x, 3), y=round(y, 3), z=height / 2, length=length, width=width, height=height,
+        yaw=round(math.atan2(vy, vx), 4) if vx or vy else 0.0, vx=vx, vy=vy, agent_class=cls, track_id=track_id,
+    )
+
+
+def _crossing(track_id: str, x: float, y: float, start_s: float, vy: float, t: float) -> OrientedBox3D:
+    """Someone who waits at the kerb until `start_s`, then walks across."""
+    walked = max(0.0, t - start_s)
+    return _agent(track_id, x, y + vy * walked, vy=vy if walked else 0.0)
+
+
+def _later_traffic(scene_id: str, t: float) -> list[OrientedBox3D]:
+    """More road users for the 20 s drives. The scenes were scripted for 4 s and empty out after that."""
+    if scene_id == "sf-market-intersection":
+        return [
+            _agent("gt-car-double-parked", 64.0, -2.8),
+            *[_agent(f"gt-car-oncoming-{k}", 54.0 + 42.0 * k - 9.5 * t, 5.4, vx=-9.5) for k in range(1, 6)],
+            _crossing("gt-ped-late", 96.0, 9.0, 9.5, -1.4, t),
+        ]
+    if scene_id == "bay-bridge-merge":
+        return [
+            _agent("gt-car-passer-1", -42.0 + 17.4 * t, 0.0, vx=17.4),
+            _agent("gt-car-passer-2", -80.0 + 19.0 * t, 3.6, vx=19.0),
+            _agent("gt-van-passer-3", -76.0 + 17.2 * t, 0.0, vx=17.2),
+            _agent("gt-car-broken-down", 170.0, -7.4),
+        ]
+    if scene_id == "mission-crosswalk":
+        return [
+            *[_agent(f"gt-car-oncoming-{k}", 30.0 + 44.0 * k - 7.8 * t, 1.8, vx=-7.8) for k in range(1, 5)],
+            _agent("gt-car-parked", 48.0, -4.9),
+            _crossing("gt-ped-late", 72.0, -6.0, 13.0, 1.4, t),
+        ]
+    if scene_id == "soma-construction-zone":
+        return [
+            _agent("gt-car-double-parked", 74.0, -2.6),
+            _agent("gt-bike-late", 60.0 + 4.0 * t, -3.6, vx=4.0),
+        ]
+    return []
+
+
+def long_script(scene_id: str, t: float) -> tuple[OrientedBox3D, list[OrientedBox3D]]:
+    """A scene's script with enough going on for a 20 s drive."""
+    get_scene(scene_id)
+    ego, agents = _SCENE_SCRIPTS[scene_id](t)
+    return ego, [*agents, *_later_traffic(scene_id, t)]
+
+
 def scene_ground_truth(scene_id: str, t: float) -> list[OrientedBox3D]:
     """True agent boxes in world coordinates at time `t` (seconds) of a named scene."""
     get_scene(scene_id)

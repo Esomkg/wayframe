@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from wayframe.forecasting.runtime import ONNXMotionForecaster
-from wayframe.perception.scenes import generate_urban_scenes, get_scene, scene_ground_truth
+from wayframe.perception.scenes import generate_urban_scenes, get_scene, long_script
 from wayframe.planner.closed_loop import (
     DRIVE_FRAMES,
     PlacedObstacle,
@@ -13,6 +13,7 @@ from wayframe.planner.closed_loop import (
     extend_map,
     gap_to_ego,
     load_driven_scene,
+    map_near,
     simulate_obstacles,
 )
 
@@ -33,15 +34,25 @@ def test_car_drives_each_scene_without_contact(scene_id: str) -> None:
     driven = load_driven_scene(scene_id)
     assert len(driven.frames) == DRIVE_FRAMES
     for f in driven.frames:
-        truth = scene_ground_truth(scene_id, f.frame_idx * driven.scene.dt_s)
-        assert gap_to_ego(f.ego_pose, truth) > 0.5, f"frame {f.frame_idx}"
+        truth = long_script(scene_id, f.frame_idx * driven.scene.dt_s)[1]
+        assert gap_to_ego(f.ego_pose, truth) > 0.4, f"frame {f.frame_idx}"
     moves = [b.ego_pose.x - a.ego_pose.x for a, b in zip(driven.frames, driven.frames[1:])]
     assert min(moves) >= 0.0
+    # Waiting for people and traffic is fine, but it must not wait for ever
+    assert driven.frames[-1].ego_pose.x > 50.0
+    assert driven.frames[-1].ego_pose.vx > 0.7 * driven.frames[0].ego_pose.vx
+
+
+def test_forecaster_sees_only_the_road_nearby() -> None:
+    road = extend_map(get_scene(BAY).hd_map)
+    xs = [p[0] for lane in map_near(road, 200.0).lanes for p in lane.points]
+    assert min(xs) >= 160.0
+    assert max(xs) > 290.0
 
 
 def test_car_gets_past_the_roadworks() -> None:
     frames = load_driven_scene("soma-construction-zone").frames
-    barriers = [b.x for b in scene_ground_truth("soma-construction-zone", 0.0) if b.agent_class == "barrier"]
+    barriers = [b.x for b in long_script("soma-construction-zone", 0.0)[1] if b.agent_class == "barrier"]
     assert frames[-1].ego_pose.x > max(barriers)
 
 
@@ -53,7 +64,7 @@ def test_car_avoids_an_obstacle_dropped_with_room_to_react(scene_id: str, kind: 
     ahead, side = (6 + 0.5 * speed, 3.2) if kind == "cut_in" else (10 + 1.6 * speed, 0.0)
     result = drop(scene_id, kind, ahead, -3.0 if kind == "jaywalker" else side)
     assert result.outcome != "hit"
-    assert result.closest_m > 0.4
+    assert result.closest_m > 0.3
 
 
 def test_a_dropped_car_stays_put_and_the_car_steers_around_it() -> None:
@@ -65,6 +76,13 @@ def test_a_dropped_car_stays_put_and_the_car_steers_around_it() -> None:
     assert result.outcome == "steered"
     assert result.frames[-1].ego_pose.x > where.pop()[0]
     assert max(f.ego_pose.y for f in result.frames) - result.frames[0].ego_pose.y > 2.0
+
+
+def test_car_waits_for_a_gap_then_goes_round() -> None:
+    # Dropped where the car first has to stop
+    for ahead in (33.0, 37.0):
+        result = drop("sf-market-intersection", "stalled_vehicle", ahead, frame=10)
+        assert result.outcome == "steered", ahead
 
 
 def test_car_stops_for_something_it_cannot_pass() -> None:

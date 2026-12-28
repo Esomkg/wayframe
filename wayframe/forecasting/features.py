@@ -33,8 +33,8 @@ def _world_to_agent(
 
 
 def _agent_to_world(
-    lx: float, ly: float, origin_x: float, origin_y: float, cos_y: float, sin_y: float
-) -> tuple[float, float]:
+    lx: np.ndarray, ly: np.ndarray, origin_x: float, origin_y: float, cos_y: float, sin_y: float
+) -> tuple[np.ndarray, np.ndarray]:
     return (origin_x + lx * cos_y - ly * sin_y, origin_y + lx * sin_y + ly * cos_y)
 
 
@@ -128,7 +128,7 @@ def decode_agent_forecast(
         end_pt = traj[-1]
         merged = False
         for k_i, (kp, ktraj, ksd) in enumerate(kept):
-            if float(np.linalg.norm(end_pt - ktraj[-1])) < nms_dist_m:
+            if math.dist(end_pt, ktraj[-1]) < nms_dist_m:
                 kept[k_i] = (kp + p, ktraj, ksd)
                 merged = True
                 break
@@ -139,19 +139,14 @@ def decode_agent_forecast(
     total_p = max(sum(item[0] for item in kept), 1e-9)
     modes: list[TrajectoryMode] = []
     for p, traj, sd in kept:
-        world_wps = [
-            (
-                round(_agent_to_world(float(lx), float(ly), target.x, target.y, cos_y, sin_y)[0], 2),
-                round(_agent_to_world(float(lx), float(ly), target.x, target.y, cos_y, sin_y)[1], 2),
-            )
-            for lx, ly in traj
-        ]
+        x, y = _agent_to_world(*traj.astype(np.float64).T, target.x, target.y, cos_y, sin_y)
+        std = np.round(sd.astype(np.float64), 2)
         modes.append(
             TrajectoryMode(
                 probability=round(p / total_p, 4),
-                waypoints=world_wps,
-                std_x=[round(float(v), 2) for v in sd[:, 0]],
-                std_y=[round(float(v), 2) for v in sd[:, 1]],
+                waypoints=list(zip(np.round(x, 2).tolist(), np.round(y, 2).tolist())),
+                std_x=std[:, 0].tolist(),
+                std_y=std[:, 1].tolist(),
             )
         )
 

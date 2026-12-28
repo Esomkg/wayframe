@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import numpy as np
 
@@ -81,20 +81,38 @@ class _HazardSet:
     sin: np.ndarray  # (H, T)
     pedestrian: np.ndarray  # (H,) bool
 
-    def clearance(self, xs: np.ndarray, ys: np.ndarray, ego_half: tuple[float, float]) -> np.ndarray:
+    def near(self, xs: np.ndarray, ys: np.ndarray, reach_m: float) -> _HazardSet | None:
+        """Leave out paths that are never within `reach_m` of where the car could be at that time."""
+        x, y = self.positions[:, :, 0], self.positions[:, :, 1]
+        close = (x > xs.min(axis=0) - reach_m) & (x < xs.max(axis=0) + reach_m)
+        close &= (y > ys.min(axis=0) - reach_m) & (y < ys.max(axis=0) + reach_m)
+        keep = close.any(axis=1)
+        return _HazardSet(*(getattr(self, f.name)[keep] for f in fields(self))) if keep.any() else None
+
+    def clearance(
+        self, xs: np.ndarray, ys: np.ndarray, ego_half: tuple[float, float], slopes: np.ndarray | None = None
+    ) -> np.ndarray:
         """Signed gap (..., H, T) between the ego box and each rotated agent box; <= 0 means contact.
 
-        `xs` and `ys` are (T,), or (C, 1, T) to check many ego paths at once.
+        `xs` and `ys` are (T,), or (C, 1, T) to check many ego paths at once. With `slopes` (dy/dx, same
+        shape) the ego box turns with its path, otherwise it always faces along +x.
 
         Uses the separating-axis test, so contact is exact. A positive gap is never overstated.
         """
         hl, hw = self.half_sizes[:, :1], self.half_sizes[:, 1:]
-        c, s = np.abs(self.cos), np.abs(self.sin)
+        cos, sin = self.cos, self.sin
         dx, dy = xs - self.positions[:, :, 0], ys - self.positions[:, :, 1]
+        if slopes is not None:
+            # Work in the car's own frame
+            ec = 1.0 / np.sqrt(1.0 + slopes * slopes)
+            es = slopes * ec
+            dx, dy = dx * ec + dy * es, dy * ec - dx * es
+            cos, sin = cos * ec + sin * es, sin * ec - cos * es
+        c, s = np.abs(cos), np.abs(sin)
         gap_x = np.abs(dx) - ego_half[0] - (hl * c + hw * s)
         gap_y = np.abs(dy) - ego_half[1] - (hl * s + hw * c)
-        gap_l = np.abs(dx * self.cos + dy * self.sin) - hl - (ego_half[0] * c + ego_half[1] * s)
-        gap_w = np.abs(dy * self.cos - dx * self.sin) - hw - (ego_half[0] * s + ego_half[1] * c)
+        gap_l = np.abs(dx * cos + dy * sin) - hl - (ego_half[0] * c + ego_half[1] * s)
+        gap_w = np.abs(dy * cos - dx * sin) - hw - (ego_half[0] * s + ego_half[1] * c)
         corner = np.where((gap_x > 0.0) & (gap_y > 0.0), np.hypot(gap_x, gap_y), -np.inf)
         return np.maximum.reduce([gap_x, gap_y, gap_l, gap_w, corner])
 
@@ -116,6 +134,11 @@ class PlannerConfig:
     lane_settle_s: float = 1.0
     margin_m: float = 0.35
     margin_growth_mps: float = 0.22
+    parked_margin_m: float = 0.35  # the same pair, for things that are not going anywhere
+    parked_margin_growth_mps: float = 0.22
+    ignore_beyond_m: float | None = None  # skip agents never this close, to plan faster; used when driving
+    ego_box_turns: bool = False  # check the car at its true angle; used when driving
+    min_lane_change_m: float = 10.0  # shortest distance to move sideways in
     risk_weight: float = 1500.0
     risk_decay_s: float = 4.0
     near_miss_weight: float = 0.35
@@ -123,6 +146,7 @@ class PlannerConfig:
     progress_weight: float = 1.6
     change_of_mind_weight: float = 4.0  # per metre between this sideways target and the last
     blocked_lane_weight: float = 0.0  # staying behind something parked in the lane; used when driving
+    boxed_in_weight: float = 0.0  # ending up too close behind something parked to pull out; used when driving
     off_road_weight: float = 250.0
     oncoming_weight: float = 25.0
     yield_weight: float = 120.0
@@ -280,15 +304,20 @@ def plan_ego_trajectory(
     return candidates[0], candidates
 
 
-def _blocked(target_y: float, boxes: list[OrientedBox3D], ego_half_width_m: float, look_m: float = 45.0) -> bool:
-    """True if something parked, other than a person, sits ahead on the line y = target_y."""
-    return any(
-        0.0 < b.x < look_m
-        and math.hypot(b.vx, b.vy) < 0.5
-        and not is_pedestrian(b.agent_class)
-        and abs(b.y - target_y) < 0.5 * b.width + ego_half_width_m
-        for b in boxes
-    )
+MIN_LENGTH_PER_SHIFT = 2.7  # metres forward per metre sideways: the car cannot turn sharper than this
+PULL_OUT_ROOM_M = 8.0  # gap needed to steer around something from a standstill
+
+
+def _parked_ahead(boxes: list[OrientedBox3D], look_m: float = 45.0) -> list[OrientedBox3D]:
+    """Things ahead that are not going anywhere. People do not count: they may walk on."""
+    return [
+        b for b in boxes
+        if 0.0 < b.x < look_m and math.hypot(b.vx, b.vy) < 0.5 and not is_pedestrian(b.agent_class)
+    ]
+
+
+def _in_line(box: OrientedBox3D, y: np.ndarray | float, ego_half_width_m: float) -> np.ndarray | bool:
+    return abs(box.y - y) < 0.5 * box.width + ego_half_width_m
 
 
 def plan_from_motion(
@@ -321,25 +350,30 @@ def plan_from_motion(
     hazards = _hazards(forecasts, tracked_boxes, n_steps, dt_s, cfg)
     road = RoadModel.from_map(hd_map, ego_pose)
     ego_half = (ego_half_length_m, ego_half_width_m)
-    margin = cfg.margin_m + cfg.margin_growth_mps * times
     decay = np.exp(-times / cfg.risk_decay_s)
 
     profiles = [(scale, decel, 0.0) for scale, decel in cfg.speed_profiles]
-    profiles += [(1.0, decel, brake_s) for decel, brake_s in cfg.slow_then_go]
+    # Leave out any that would stop the car: "wait, then go" can win again at every replan and never happen
+    profiles += [(1.0, decel, brake_s) for decel, brake_s in cfg.slow_then_go if v0 > decel * brake_s]
+    parked = _parked_ahead(tracked_boxes)
     dead_end = {
-        o: cfg.blocked_lane_weight > 0.0 and _blocked(o - motion.offset, tracked_boxes, ego_half_width_m)
+        o: any(_in_line(b, o - motion.offset, ego_half_width_m) for b in parked)
         for o in cfg.lateral_offsets
     }
-    lane_change_m = max(10.0, 2.2 * v0)
+    lane_change_m = max(cfg.min_lane_change_m, 2.2 * v0)
     speeds = [
         (scale, decel, brake_s, _speed_rollout(v0, motion.cruise_speed * scale, decel, n_steps, dt_s, brake_s))
         for scale, decel, brake_s in profiles
     ]
-    lattice = []
+    speed_xs = np.stack([s[3][0] for s in speeds])
+    lattice, slopes = [], []
     for lat_off in cfg.lateral_offsets:
-        path = LateralPath(lat_off - motion.offset, lane_change_m, motion.slope, motion.curvature)
-        for scale, decel, brake_s, (xs, vs, max_jerk) in speeds:
-            lattice.append((lat_off, scale, decel, brake_s, path, xs, path.at(xs)[0], vs, max_jerk))
+        shift = lat_off - motion.offset
+        path = LateralPath(shift, max(lane_change_m, MIN_LENGTH_PER_SHIFT * abs(shift)), motion.slope, motion.curvature)
+        sideways, path_slopes, _ = path.at(speed_xs)
+        slopes.append(path_slopes)
+        for (scale, decel, brake_s, (xs, vs, max_jerk)), ys in zip(speeds, sideways):
+            lattice.append((lat_off, scale, decel, brake_s, path, xs, ys, vs, max_jerk))
     all_x = np.stack([c[5] for c in lattice])
     all_y = np.stack([c[6] for c in lattice])
     if road is not None:
@@ -347,6 +381,8 @@ def plan_from_motion(
         off_road = road.off_road_m(all_x.ravel(), all_y.ravel(), ego_half_width_m).reshape(len(lattice), -1).max(axis=1)
         oncoming = road.in_oncoming(all_x.ravel(), all_y.ravel()).reshape(len(lattice), -1).any(axis=1)
     crossing = []
+    if hazards is not None and cfg.ignore_beyond_m is not None:
+        hazards = hazards.near(all_x, all_y, cfg.ignore_beyond_m)
     if hazards is not None:
         # People who never come near any candidate path cannot be cut up
         reach = max(abs(o) for o in cfg.lateral_offsets) + ego_half_width_m + 2.0
@@ -357,9 +393,25 @@ def plan_from_motion(
         ]
 
     n_paths = len(lattice)
+    boxed_in = np.zeros(n_paths)
+    for b in parked:
+        room = b.x - 0.5 * b.length - ego_half_length_m - all_x[:, -1]
+        short = np.where(room > 0.0, 1.0 - room / PULL_OUT_ROOM_M, 0.0) * _in_line(b, all_y[:, -1], ego_half_width_m)
+        boxed_in = np.maximum(boxed_in, short)
+    pushing_in = np.zeros(n_paths)
+    for h in crossing:
+        pushing_in += hazards.weights[h] * fails_to_yield(
+            all_x, all_y, v0, hazards.positions[h], float(hazards.half_sizes[h].max()), ego_half
+        )
     risks, clearances, ttcs = np.zeros(n_paths), np.full(n_paths, 50.0), np.full(n_paths, 10.0)
     if hazards is not None:
-        clearance = hazards.clearance(all_x[:, None, :], all_y[:, None, :], ego_half)
+        clearance = hazards.clearance(
+            all_x[:, None, :], all_y[:, None, :], ego_half,
+            np.concatenate(slopes)[:, None, :] if cfg.ego_box_turns else None,
+        )
+        parked = ~hazards.pedestrian & (np.ptp(hazards.positions, axis=1).max(axis=1) < 1.0)
+        growth = np.where(parked, cfg.parked_margin_growth_mps, cfg.margin_growth_mps)
+        margin = np.where(parked, cfg.parked_margin_m, cfg.margin_m)[:, None] + growth[:, None] * times
         # 0 beyond the margin, 1 at contact, then flat: contact is contact
         closeness = np.clip(1.0 - clearance / margin, 0.0, 1.0)
         severity = np.where(clearance <= 0.0, 1.0, cfg.near_miss_weight * closeness**2) * decay
@@ -376,21 +428,14 @@ def plan_from_motion(
     for i, (lat_off, scale, decel, brake_s, _, xs, ys, vs, max_jerk) in enumerate(lattice):
         risk, min_clearance, min_ttc = float(risks[i]), float(clearances[i]), float(ttcs[i])
         action = "yield" if brake_s and abs(lat_off) <= 0.5 else _action_name(lat_off, scale, decel)
-        rules = cfg.blocked_lane_weight * dead_end[lat_off]
+        rules = cfg.blocked_lane_weight * dead_end[lat_off] + cfg.boxed_in_weight * float(boxed_in[i])
         if road is not None:
             if off_road[i] > 0.15:
                 rules += cfg.off_road_weight
             rules += cfg.oncoming_weight * float(oncoming[i])
             rules += cfg.speeding_weight * float(vs.max() > max(road.speed_limit_mps, v0) + 0.1)
         if hazards is not None:
-            pushing_in = sum(
-                float(hazards.weights[h])
-                for h in crossing
-                if fails_to_yield(
-                    xs, ys, v0, hazards.positions[h], float(hazards.half_sizes[h].max()), ego_half
-                )
-            )
-            rules += cfg.yield_weight * min(1.0, pushing_in)
+            rules += cfg.yield_weight * min(1.0, float(pushing_in[i]))
         cost = (
             cfg.risk_weight * risk
             + rules
