@@ -4,25 +4,26 @@ set -euo pipefail
 # Build the Lambda package, provision the AWS stack, then publish the studio to S3/CloudFront.
 # Terraform shows its plan and waits for you to type "yes" before it creates anything.
 #
-# The GitHub workflow passes an action instead, so nobody has to type:
-#   plan     show what would change, and change nothing
-#   deploy   apply without asking (for use after reading a plan)
-#   destroy  remove everything without asking
+# Other actions:
+#   plan      show what would change, and change nothing
+#   destroy   remove the site, after asking
+#
+# Set BUNDLE_DIR to a folder holding wayframe-lambda.zip and studio.tar.gz to use those instead of
+# building here. scripts/deploy_cloudshell.sh does this.
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ACTION="${1:-ask}"
 case "$ACTION" in
-  ask | plan | deploy | destroy) ;;
-  *) echo "Usage: $0 [plan|deploy|destroy]" >&2; exit 2 ;;
+  ask | plan | destroy) ;;
+  *) echo "Usage: $0 [plan|destroy]" >&2; exit 2 ;;
 esac
 
-# Downloaded packages run their own code while building, so do not let them see any sign-in
-without_credentials() {
-  env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
-    -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL "$@"
-}
+# The studio is built before the API address is known, so this stands in for it
+API_PLACEHOLDER="https://wayframe-api.invalid"
 
-for tool in terraform aws npm zip; do
+TOOLS=(terraform aws)
+[ -n "${BUNDLE_DIR:-}" ] || TOOLS+=(npm zip)
+for tool in "${TOOLS[@]}"; do
   command -v "$tool" >/dev/null || { echo "Missing '$tool': please install it." >&2; exit 1; }
 done
 aws sts get-caller-identity --query Account --output text >/dev/null || {
@@ -30,16 +31,20 @@ aws sts get-caller-identity --query Account --output text >/dev/null || {
   exit 1
 }
 
-echo "[1/4] Building the Lambda package..."
-without_credentials "$ROOT_DIR/scripts/build_lambda.sh"
+if [ -n "${BUNDLE_DIR:-}" ]; then
+  echo "[1/4] Using the prebuilt Lambda package..."
+  export TF_VAR_lambda_zip_path="$BUNDLE_DIR/wayframe-lambda.zip"
+else
+  echo "[1/4] Building the Lambda package..."
+  "$ROOT_DIR/scripts/build_lambda.sh"
+fi
 
 echo "[2/4] Provisioning AWS with Terraform..."
 cd "$ROOT_DIR/infra/terraform"
 terraform init -input=false
 case "$ACTION" in
   plan) terraform plan -input=false; exit 0 ;;
-  destroy) terraform destroy -input=false -auto-approve; exit 0 ;;
-  deploy) terraform apply -input=false -auto-approve ;;
+  destroy) terraform destroy; exit 0 ;;
   ask) terraform apply ;;
 esac
 
@@ -48,14 +53,20 @@ STUDIO_BUCKET="$(terraform output -raw studio_bucket_name)"
 CLOUDFRONT_URL="$(terraform output -raw cloudfront_url)"
 CLOUDFRONT_DIST_ID="$(terraform output -raw cloudfront_distribution_id)"
 
-echo "[3/4] Building static 3D WebGL Studio pointing to $LAMBDA_URL..."
-cd "$ROOT_DIR/web"
-without_credentials npm ci
-without_credentials env STATIC_EXPORT=true NEXT_PUBLIC_API_URL="$LAMBDA_URL" npm run build
+if [ -n "${BUNDLE_DIR:-}" ]; then
+  echo "[3/4] Pointing the prebuilt studio at $LAMBDA_URL..."
+  STUDIO_DIR="$(mktemp -d)"
+  tar -xzf "$BUNDLE_DIR/studio.tar.gz" -C "$STUDIO_DIR"
+  grep -rlF "$API_PLACEHOLDER" "$STUDIO_DIR" | xargs sed -i "s|$API_PLACEHOLDER|$LAMBDA_URL|g"
+else
+  echo "[3/4] Building static 3D WebGL Studio pointing to $LAMBDA_URL..."
+  STUDIO_DIR="$ROOT_DIR/web/out"
+  (cd "$ROOT_DIR/web" && npm ci && STATIC_EXPORT=true NEXT_PUBLIC_API_URL="$LAMBDA_URL" npm run build)
+fi
 
 echo "[4/4] Publishing Studio static build to s3://$STUDIO_BUCKET and invalidating CloudFront..."
-aws s3 sync out/_next/static/ "s3://$STUDIO_BUCKET/_next/static/" --cache-control "public,max-age=31536000,immutable"
-aws s3 sync out/ "s3://$STUDIO_BUCKET/" --exclude "_next/static/*" --cache-control "no-cache"
+aws s3 sync "$STUDIO_DIR/_next/static/" "s3://$STUDIO_BUCKET/_next/static/" --cache-control "public,max-age=31536000,immutable"
+aws s3 sync "$STUDIO_DIR/" "s3://$STUDIO_BUCKET/" --exclude "_next/static/*" --cache-control "no-cache"
 aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_DIST_ID" --paths "/*" >/dev/null
 
 echo "Checking the API..."
@@ -69,7 +80,3 @@ done
 [ -n "${API_OK:-}" ] || echo "WARNING: the API is not answering yet. See /aws/lambda logs in CloudWatch." >&2
 
 echo "Done! Studio URL: $CLOUDFRONT_URL | API URL: $LAMBDA_URL"
-if [ -n "${GITHUB_OUTPUT:-}" ]; then
-  echo "studio_url=$CLOUDFRONT_URL" >>"$GITHUB_OUTPUT"
-  echo "### Live at $CLOUDFRONT_URL" >>"$GITHUB_STEP_SUMMARY"
-fi

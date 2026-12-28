@@ -1,0 +1,39 @@
+name: Deploy bundle
+
+# Builds the site after each change to main, for scripts/deploy_cloudshell.sh to download.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-bundle
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build
+        run: |
+          pip install numpy scipy pydantic
+          ./scripts/build_bundle.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view deploy-bundle >/dev/null 2>&1 || gh release create deploy-bundle --prerelease \
+            --title "Deploy bundle" --notes "Built automatically from main. Used by scripts/deploy_cloudshell.sh."
+          # The commit goes last: until it matches, the deploy script refuses to use these files
+          gh release upload deploy-bundle --clobber dist/bundle/wayframe-lambda.zip dist/bundle/studio.tar.gz
+          gh release upload deploy-bundle --clobber dist/bundle/SHA256SUMS dist/bundle/commit.txt
