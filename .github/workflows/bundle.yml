@@ -26,7 +26,7 @@ jobs:
           node-version: "22"
       - name: Build
         run: |
-          pip install numpy scipy pydantic
+          pip install numpy scipy pydantic onnxruntime
           ./scripts/build_bundle.sh
       - name: Publish
         env:

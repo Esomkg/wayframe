@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
   Activity,
@@ -17,20 +17,23 @@ import {
 } from "lucide-react";
 import {
   fetchEvals,
+  fetchPlayback,
   fetchSceneDetail,
-  fetchSceneFrame,
   fetchScenes,
-  postCounterfactual,
+  simulateObstacles,
 } from "@/lib/api";
+import { buildTimeline, egoAt, unpackLidar } from "@/lib/timeline";
+import type { Sweep } from "@/lib/timeline";
 import type {
   CameraPreset,
-  CounterfactualObstacle,
   EvalReports,
-  FrameBundle,
   LidarColorMode,
   ObstacleKind,
+  PlacedObstacle,
+  Playback,
   SceneDetail,
   SceneMetadata,
+  Simulation,
 } from "@/lib/types";
 
 const WayframeViewport3D = dynamic(() => import("@/components/WayframeViewport3D"), {
@@ -50,17 +53,55 @@ const OBSTACLE_PRESETS: { kind: ObstacleKind; label: string; desc: string }[] = 
 ];
 
 const MAX_OBSTACLES = 12;
+// Dropping something this close to the end leaves no time to see what the car does, so start again
+const LAST_DROP_FRAME = 45;
+const REPLAY_LEAD_FRAMES = 5;
+
+interface LoadedScene {
+  detail: SceneDetail;
+  playback: Playback;
+  sweeps: Sweep[];
+}
+
+function describeOutcome(sim: Simulation): { title: string; detail: string; tone: string } {
+  const gap = `${sim.closest_m.toFixed(1)} m`;
+  const good = "border-phosphor/60 bg-phosphor/10 text-phosphor";
+  switch (sim.outcome) {
+    case "hit": {
+      const speed = sim.frames.find((f) => f.frame_idx === sim.hit_frame)?.ego_pose.vx ?? 0;
+      return {
+        title: "Hit the obstacle",
+        detail: `It could not avoid it, and was still doing ${(speed * 3.6).toFixed(0)} km/h.`,
+        tone: "border-coral bg-coral/15 text-coral",
+      };
+    }
+    case "stopped":
+      return { title: "Stopped", detail: `It is waiting. Closest it came: ${gap}.`, tone: good };
+    case "steered":
+      return { title: "Steered around", detail: `Closest it came: ${gap}.`, tone: good };
+    case "slowed":
+      return { title: "Slowed down", detail: `Closest it came: ${gap}.`, tone: good };
+    default:
+      return {
+        title: "No change needed",
+        detail: `It never got in the car's way. Closest it came: ${gap}.`,
+        tone: "border-carbon-700 bg-carbon-900 text-bone",
+      };
+  }
+}
 
 export default function WayframeStudioPage() {
   const [scenes, setScenes] = useState<SceneMetadata[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string>("sf-market-intersection");
-  const [sceneDetail, setSceneDetail] = useState<SceneDetail | null>(null);
-  const [frameIdx, setFrameIdx] = useState<number>(10);
-  const [frame, setFrame] = useState<FrameBundle | null>(null);
+  const [loaded, setLoaded] = useState<LoadedScene | null>(null);
+  const [frameIdx, setFrameIdx] = useState<number>(0);
   const [evals, setEvals] = useState<EvalReports | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const requestSeqRef = useRef(0);
-  const frameCacheRef = useRef<Map<string, FrameBundle>>(new Map());
+  const sceneCacheRef = useRef<Map<string, LoadedScene>>(new Map());
+  // The exact playback position in frames. The 3D view reads it on every screen frame; `frameIdx` is
+  // the whole-number part, for everything that only needs to change ten times a second.
+  const clock = useRef(0);
+  const sliderRef = useRef<HTMLInputElement>(null);
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("chase");
@@ -75,8 +116,24 @@ export default function WayframeStudioPage() {
 
   const [dropModeActive, setDropModeActive] = useState(false);
   const [selectedObstacleKind, setSelectedObstacleKind] = useState<ObstacleKind>("jaywalker");
-  const [obstacles, setObstacles] = useState<CounterfactualObstacle[]>([]);
-  const [isReplanning, setIsReplanning] = useState(false);
+  const [obstacles, setObstacles] = useState<PlacedObstacle[]>([]);
+  const [simulation, setSimulation] = useState<Simulation | null>(null);
+  const isSimulating = obstacles.length > 0 && simulation === null;
+
+  const sceneDetail = loaded?.detail ?? null;
+  const timeline = useMemo(
+    () => (loaded ? buildTimeline(loaded.playback, simulation) : null),
+    [loaded, simulation]
+  );
+  const frame = timeline?.frames[frameIdx] ?? null;
+  const lastFrame = (timeline?.frames.length ?? 80) - 1;
+  const outcome = simulation && describeOutcome(simulation);
+
+  const seek = useCallback((time: number) => {
+    clock.current = time;
+    setFrameIdx(Math.floor(time));
+    if (sliderRef.current) sliderRef.current.value = String(time);
+  }, []);
 
   // Initial load: scenes + CI eval gate reports
   useEffect(() => {
@@ -91,85 +148,128 @@ export default function WayframeStudioPage() {
       .catch((err) => setError(String(err)));
   }, []);
 
-  // Load HD map when scene changes
+  // Load the whole scene up front, so playback never waits for the network
   useEffect(() => {
-    if (!selectedSceneId) return;
+    let current = true;
     setObstacles([]);
-    setFrameIdx(10);
+    setSimulation(null);
     setIsPlaying(false);
-    fetchSceneDetail(selectedSceneId)
-      .then(setSceneDetail)
-      .catch((err) => setError(String(err)));
-  }, [selectedSceneId]);
+    setDropModeActive(false);
+    seek(0);
+    const show = (scene: LoadedScene) => {
+      if (!current) return;
+      sceneCacheRef.current.set(selectedSceneId, scene);
+      setLoaded(scene);
+      setError(null);
+    };
+    const cached = sceneCacheRef.current.get(selectedSceneId);
+    if (cached) {
+      show(cached);
+    } else {
+      setLoaded(null);
+      Promise.all([fetchSceneDetail(selectedSceneId), fetchPlayback(selectedSceneId)])
+        .then(([detail, playback]) => show({ detail, playback, sweeps: unpackLidar(playback) }))
+        .catch((err) => current && setError(String(err)));
+    }
+    return () => {
+      current = false;
+    };
+  }, [selectedSceneId, seek]);
 
-  // Load frame + run counterfactual if obstacles exist (sequence-guarded against races)
-  const loadFrame = useCallback(
-    async (sid: string, fidx: number, activeObstacles: CounterfactualObstacle[]) => {
-      const seq = ++requestSeqRef.current;
-      const cacheKey = `${sid}:${fidx}`;
-      try {
-        let base = frameCacheRef.current.get(cacheKey);
-        if (!base) {
-          base = await fetchSceneFrame(sid, fidx);
-          frameCacheRef.current.set(cacheKey, base);
-        }
-        if (seq !== requestSeqRef.current) return;
-        if (activeObstacles.length > 0) {
-          const cf = await postCounterfactual(sid, fidx, activeObstacles);
-          if (seq !== requestSeqRef.current) return;
-          setFrame({
-            ...base,
-            tracked_boxes: cf.tracked_boxes,
-            forecasts: cf.forecasts,
-            plan: cf.plan,
-            baseline_plan: cf.baseline_plan,
-            candidates: cf.candidates,
-            inference_ms: cf.inference_ms,
-          });
-        } else {
-          setFrame({ ...base, baseline_plan: null });
-        }
-        setError(null);
-      } catch (err) {
-        if (seq !== requestSeqRef.current) return;
-        setError(String(err));
-      }
-    },
-    []
-  );
-
+  // Drive the scene again whenever something is dropped on the road, then play what happened
   useEffect(() => {
-    if (!selectedSceneId) return;
-    loadFrame(selectedSceneId, frameIdx, obstacles);
-  }, [selectedSceneId, frameIdx, obstacles, loadFrame]);
+    if (obstacles.length === 0) return;
+    let current = true;
+    simulateObstacles(selectedSceneId, obstacles)
+      .then((sim) => {
+        if (!current) return;
+        setSimulation(sim);
+        setIsPlaying(true);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!current) return;
+        setObstacles([]);
+        setError(String(err));
+      });
+    return () => {
+      current = false;
+    };
+  }, [selectedSceneId, obstacles]);
 
-  // 10 Hz playback loop
+  // Playback: advance with the screen's own refresh rate
   useEffect(() => {
     if (!isPlaying || !sceneDetail) return;
-    const id = setInterval(() => {
-      setFrameIdx((prev) => (prev + 1) % sceneDetail.num_frames);
-    }, 100);
-    return () => clearInterval(id);
-  }, [isPlaying, sceneDetail]);
+    let last = performance.now();
+    let id = requestAnimationFrame(function tick(now) {
+      const seconds = Math.min(0.1, Math.max(0, now - last) / 1000);
+      last = now;
+      const next = clock.current + seconds / sceneDetail.dt_s;
+      if (next < lastFrame) {
+        seek(next);
+      } else if (simulation) {
+        seek(lastFrame);
+        setIsPlaying(false);
+        return;
+      } else {
+        seek(0);
+      }
+      id = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(id);
+  }, [isPlaying, sceneDetail, simulation, lastFrame, seek]);
 
-  const handleDropObstacle = useCallback(
-    async (x: number, y: number) => {
-      setIsReplanning(true);
-      const next: CounterfactualObstacle = {
-        obstacle_id: `${selectedObstacleKind}-${Date.now().toString().slice(-4)}`,
+  const togglePlay = () => {
+    if (!isPlaying && clock.current >= lastFrame) {
+      seek(simulation ? Math.max(0, simulation.frames[0].frame_idx - REPLAY_LEAD_FRAMES) : 0);
+    }
+    setIsPlaying((p) => !p);
+  };
+
+  const dropObstacle = useCallback(
+    (x: number, y: number) => {
+      const next: PlacedObstacle = {
+        obstacle_id: `${selectedObstacleKind}-${Date.now().toString().slice(-6)}`,
         kind: selectedObstacleKind,
-        x,
-        y,
+        x: Number(x.toFixed(2)),
+        y: Number(y.toFixed(2)),
+        from_frame: Math.floor(clock.current),
       };
+      setIsPlaying(false);
+      setSimulation(null);
       setObstacles((prev) => (prev.length >= MAX_OBSTACLES ? prev : [...prev, next]));
       setDropModeActive(false);
-      setIsReplanning(false);
     },
     [selectedObstacleKind]
   );
 
+  const clearObstacles = () => {
+    setObstacles([]);
+    setSimulation(null);
+  };
+
+  const leaveTimeToReact = () => {
+    if (clock.current > LAST_DROP_FRAME) seek(0);
+  };
+
+  const toggleDropMode = () => {
+    if (!dropModeActive) {
+      setIsPlaying(false);
+      leaveTimeToReact();
+    }
+    setDropModeActive((v) => !v);
+  };
+
+  /** Drop the hazard ahead of the car, further away the faster it is going. */
   const injectQuickHazard = () => {
-    handleDropObstacle(13.5, selectedObstacleKind === "jaywalker" ? -1.4 : 0.0);
+    if (!timeline) return;
+    leaveTimeToReact();
+    const ego = egoAt(timeline, clock.current);
+    const [ahead, side] =
+      selectedObstacleKind === "cut_in"
+        ? [6 + 0.5 * ego.vx, 3.2]
+        : [10 + 1.6 * ego.vx, selectedObstacleKind === "jaywalker" ? -3 : 0];
+    dropObstacle(ego.x + ahead, ego.y + side);
   };
 
   const actionTone =
@@ -226,10 +326,13 @@ export default function WayframeStudioPage() {
             ))}
           </div>
 
-          {frame && (
-            <div className="flex items-center gap-1.5 rounded border border-carbon-700 bg-carbon-850 px-2 py-1 font-mono text-[11px] text-stone">
+          {evals?.onnx_parity && (
+            <div
+              title="Forecasting model, typical time per run"
+              className="flex items-center gap-1.5 rounded border border-carbon-700 bg-carbon-850 px-2 py-1 font-mono text-[11px] text-stone"
+            >
               <Cpu className="h-3.5 w-3.5 text-amber-400" />
-              <span>{frame.inference_ms.toFixed(1)} ms</span>
+              <span>{evals.onnx_parity.p50_latency_ms_batch4.toFixed(2)} ms</span>
             </div>
           )}
 
@@ -271,39 +374,62 @@ export default function WayframeStudioPage() {
             </div>
           )}
 
+          {!loaded && !error && (
+            <div
+              role="status"
+              className="flex h-full w-full items-center justify-center bg-carbon-950 font-mono text-xs text-stone"
+            >
+              LOADING SCENE...
+            </div>
+          )}
+
+          {(isSimulating || outcome) && !dropModeActive && (
+            <div
+              role="status"
+              className={`pointer-events-none absolute left-1/2 top-4 z-20 -translate-x-1/2 rounded border px-4 py-1.5 font-mono text-xs shadow-lg ${
+                outcome ? outcome.tone : "border-amber-500/60 text-amber-400"
+              }`}
+              style={{ backgroundColor: "rgba(16, 17, 19, 0.92)" }}
+            >
+              {outcome ? outcome.title : "Working out what the car does..."}
+            </div>
+          )}
+
           {/* Top-left floating scene telemetry */}
-          {frame && sceneDetail && (
+          {frame && loaded && sceneDetail && (
             <div className="pointer-events-none absolute left-4 top-4 z-10 flex flex-col gap-1.5">
               <div className="rounded border border-carbon-700/80 bg-carbon-900/85 px-3 py-2 backdrop-blur-sm">
                 <div className="font-mono text-[10px] uppercase tracking-widest text-stone">
-                  {sceneDetail.city} · FRAME {String(frame.frame_idx).padStart(2, "0")}/
-                  {sceneDetail.num_frames - 1} · T+{frame.timestamp_s.toFixed(1)}s
+                  {sceneDetail.city} · FRAME {String(frameIdx).padStart(2, "0")}/
+                  {lastFrame} · T+{(frameIdx * sceneDetail.dt_s).toFixed(1)}s
                 </div>
                 <div className="mt-1 flex items-baseline gap-4 font-mono">
                   <div>
                     <span className="text-xl font-bold text-bone">
-                      {(Math.hypot(frame.ego_pose.vx, frame.ego_pose.vy) * 3.6).toFixed(0)}
+                      {(Math.hypot(frame.ego.vx, frame.ego.vy) * 3.6).toFixed(0)}
                     </span>
                     <span className="ml-1 text-[11px] text-stone">km/h</span>
                   </div>
                   <div className="text-xs text-stone">
-                    {frame.lidar_points.length.toLocaleString()} LiDAR pts ·{" "}
-                    {frame.tracked_boxes.length} tracks
+                    {(
+                      (loaded.sweeps[frame.scanFrame].fixed.xyz.length +
+                        loaded.sweeps[frameIdx].moving.xyz.length) /
+                      3
+                    ).toLocaleString()}{" "}
+                    LiDAR pts · {frame.boxes.length} tracks
                   </div>
                 </div>
               </div>
             </div>
           )}
 
-          {frame && sceneDetail && (
+          {timeline && loaded && (
             <WayframeViewport3D
-              hdMap={sceneDetail.hd_map}
-              egoPose={frame.ego_pose}
-              lidarPoints={frame.lidar_points}
-              trackedBoxes={frame.tracked_boxes}
-              forecasts={frame.forecasts}
-              plan={frame.plan}
-              baselinePlan={frame.baseline_plan}
+              hdMap={loaded.detail.hd_map}
+              timeline={timeline}
+              sweeps={loaded.sweeps}
+              clock={clock}
+              frameIdx={frameIdx}
               cameraPreset={cameraPreset}
               lidarColorMode={lidarColorMode}
               showLidar={showLidar}
@@ -313,7 +439,7 @@ export default function WayframeStudioPage() {
               showUncertainty={showUncertainty}
               showMap={showMap}
               dropModeActive={dropModeActive}
-              onDropObstacle={handleDropObstacle}
+              onDropObstacle={dropObstacle}
             />
           )}
         </main>
@@ -361,17 +487,6 @@ export default function WayframeStudioPage() {
                 </div>
               </div>
 
-              {frame.baseline_plan && (
-                <div className="mt-2.5 rounded border border-amber-500/40 bg-amber-500/10 p-2 font-mono text-[11px]">
-                  <div className="text-[10px] uppercase text-amber-400">Counterfactual Delta</div>
-                  <div className="mt-0.5 text-bone">
-                    {frame.baseline_plan.action.toUpperCase()} →{" "}
-                    <span className="font-bold text-amber-400">
-                      {frame.plan.action.toUpperCase()}
-                    </span>
-                  </div>
-                </div>
-              )}
             </section>
           )}
 
@@ -384,7 +499,7 @@ export default function WayframeStudioPage() {
               </span>
               {obstacles.length > 0 && (
                 <button
-                  onClick={() => setObstacles([])}
+                  onClick={clearObstacles}
                   className="flex items-center gap-1 font-mono text-[10px] text-coral hover:underline"
                 >
                   <Trash2 className="h-3 w-3" /> Clear ({obstacles.length}/{MAX_OBSTACLES})
@@ -410,8 +525,8 @@ export default function WayframeStudioPage() {
 
             <div className="mt-2.5 flex gap-2">
               <button
-                onClick={() => setDropModeActive((v) => !v)}
-                disabled={obstacles.length >= MAX_OBSTACLES}
+                onClick={toggleDropMode}
+                disabled={!loaded || obstacles.length >= MAX_OBSTACLES}
                 className={`flex flex-1 items-center justify-center gap-1.5 rounded border px-2.5 py-1.5 font-mono text-xs font-semibold transition disabled:opacity-40 ${
                   dropModeActive
                     ? "border-coral bg-coral text-carbon-950"
@@ -427,12 +542,19 @@ export default function WayframeStudioPage() {
               </button>
               <button
                 onClick={injectQuickHazard}
-                disabled={isReplanning || obstacles.length >= MAX_OBSTACLES}
+                disabled={!loaded || isSimulating || obstacles.length >= MAX_OBSTACLES}
                 className="rounded border border-carbon-700 bg-carbon-900 px-2.5 py-1.5 font-mono text-xs text-bone hover:border-amber-500 disabled:opacity-40"
               >
                 Quick Drop
               </button>
             </div>
+
+            {outcome && (
+              <div className={`mt-2.5 rounded border p-2 font-mono text-[11px] ${outcome.tone}`}>
+                <div className="font-bold">{outcome.title}</div>
+                <div className="mt-0.5 text-bone">{outcome.detail}</div>
+              </div>
+            )}
           </section>
 
           {/* Sensor & Perception Layers */}
@@ -488,10 +610,10 @@ export default function WayframeStudioPage() {
         </aside>
       </div>
 
-      {/* Bottom 10 Hz Playback Scrubber */}
+      {/* Bottom Playback Scrubber */}
       <footer className="flex h-12 shrink-0 items-center gap-4 border-t border-carbon-700 bg-carbon-900 px-4">
         <button
-          onClick={() => setIsPlaying((p) => !p)}
+          onClick={togglePlay}
           className="flex h-8 w-8 items-center justify-center rounded border border-amber-500/70 bg-amber-500/15 text-amber-400 hover:bg-amber-500/25"
           aria-label={isPlaying ? "Pause" : "Play"}
         >
@@ -501,7 +623,7 @@ export default function WayframeStudioPage() {
         <button
           onClick={() => {
             setIsPlaying(false);
-            setFrameIdx(0);
+            seek(0);
           }}
           className="flex h-8 w-8 items-center justify-center rounded border border-carbon-700 bg-carbon-850 text-stone hover:text-bone"
           aria-label="Reset timeline"
@@ -510,13 +632,16 @@ export default function WayframeStudioPage() {
         </button>
 
         <input
+          ref={sliderRef}
           type="range"
+          aria-label="Timeline"
           min={0}
-          max={(sceneDetail?.num_frames || 40) - 1}
-          value={frameIdx}
+          max={lastFrame}
+          step={0.01}
+          defaultValue={0}
           onChange={(e) => {
             setIsPlaying(false);
-            setFrameIdx(Number(e.target.value));
+            seek(Number(e.target.value));
           }}
           className="h-1.5 flex-1 cursor-pointer accent-amber-500"
         />

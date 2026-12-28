@@ -6,8 +6,9 @@ import json
 import time
 from functools import lru_cache
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from mangum import Mangum
 from pydantic import BaseModel, Field
 
@@ -17,9 +18,16 @@ from wayframe.forecasting.runtime import (
     DEFAULT_ONNX_PATH,
     ONNXMotionForecaster,
 )
-from wayframe.perception.scenes import get_scene, list_scene_metadata
-from wayframe.planner.frenet import obstacle_to_box, plan_ego_trajectory
-from wayframe.schema import CounterfactualObstacle
+from wayframe.planner.closed_loop import (
+    DRIVE_FRAMES,
+    DrivenScene,
+    PlacedObstacle,
+    available_scenes,
+    load_driven_scene,
+    load_playback,
+    simulate_obstacles,
+)
+from wayframe.schema import DrivingScene
 
 app = FastAPI(
     title="Wayframe 3D AV Perception & Motion Forecasting API",
@@ -27,6 +35,7 @@ app = FastAPI(
     description="Waymo-style 3D LiDAR perception, VectorNet/MTR ONNX forecasting, and counterfactual Frenet planning.",
 )
 
+app.add_middleware(GZipMiddleware, minimum_size=2000, compresslevel=5)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -46,8 +55,14 @@ def get_store() -> TelemetryStore:
     return TelemetryStore()
 
 
-class CounterfactualRequest(BaseModel):
-    obstacles: list[CounterfactualObstacle] = Field(default_factory=list, max_length=12)
+class SimulationRequest(BaseModel):
+    obstacles: list[PlacedObstacle] = Field(min_length=1, max_length=12)
+
+
+def find_scene(scene_id: str) -> DrivenScene:
+    if scene_id not in available_scenes():
+        raise HTTPException(status_code=404, detail=f"Unknown scene_id '{scene_id}'. See /api/scenes")
+    return load_driven_scene(scene_id)
 
 
 @app.get("/api/health")
@@ -66,112 +81,55 @@ def health() -> dict:
 
 @app.get("/api/scenes")
 def list_scenes() -> dict:
-    return {"scenes": list_scene_metadata()}
+    return {"scenes": [_describe(s) for s in available_scenes().values()]}
 
 
 @app.get("/api/scenes/{scene_id}")
 def scene_detail(scene_id: str) -> dict:
-    try:
-        scene = get_scene(scene_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    scene = find_scene(scene_id).scene
+    return {**_describe(scene), "hd_map": scene.hd_map.model_dump()}
+
+
+def _describe(scene: DrivingScene) -> dict:
     return {
         "scene_id": scene.scene_id,
         "name": scene.name,
         "description": scene.description,
         "city": scene.city,
         "dt_s": scene.dt_s,
-        "num_frames": len(scene.frames),
-        "hd_map": scene.hd_map.model_dump(),
+        "num_frames": DRIVE_FRAMES,
+        "num_lanes": len(scene.hd_map.lanes),
     }
 
 
-@app.get("/api/scenes/{scene_id}/frames/{frame_idx}")
-def scene_frame(scene_id: str, frame_idx: int) -> dict:
-    try:
-        scene = get_scene(scene_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if frame_idx < 0 or frame_idx >= len(scene.frames):
-        raise HTTPException(status_code=404, detail=f"frame_idx must be in [0, {len(scene.frames) - 1}]")
+@app.get("/api/scenes/{scene_id}/playback")
+def scene_playback(scene_id: str) -> Response:
+    """The whole scene in one reply, so the studio can play it without waiting for each frame."""
+    find_scene(scene_id)
+    return Response(
+        load_playback(scene_id), media_type="application/json", headers={"Content-Encoding": "gzip"}
+    )
 
+
+@app.post("/api/scenes/{scene_id}/simulate")
+def simulate(scene_id: str, req: SimulationRequest) -> dict:
+    """Drop obstacles on the road and drive on from there, replanning five times a second."""
+    driven = find_scene(scene_id)
     t0 = time.perf_counter()
-    frame = scene.frames[frame_idx]
-    forecaster = get_forecaster()
-    forecasts = forecaster.forecast_scene_frame(scene, frame_idx)
-    plan, candidates = plan_ego_trajectory(
-        frame.ego_pose, forecasts, frame.tracked_boxes, hd_map=scene.hd_map
-    )
+    result = simulate_obstacles(driven, req.obstacles, get_forecaster())
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-
-    return {
-        "scene_id": scene_id,
-        "frame_idx": frame.frame_idx,
-        "timestamp_s": frame.timestamp_s,
-        "ego_pose": frame.ego_pose.model_dump(),
-        "lidar_points": frame.lidar_points,
-        "gt_boxes": [b.model_dump() for b in frame.gt_boxes],
-        "detected_boxes": [b.model_dump() for b in frame.detected_boxes],
-        "tracked_boxes": [b.model_dump() for b in frame.tracked_boxes],
-        "forecasts": [fc.model_dump() for fc in forecasts],
-        "plan": plan.model_dump(),
-        "candidates": [c.model_dump() for c in candidates[:6]],
-        "inference_ms": elapsed_ms,
-    }
-
-
-@app.post("/api/scenes/{scene_id}/frames/{frame_idx}/counterfactual")
-def run_counterfactual(scene_id: str, frame_idx: int, req: CounterfactualRequest) -> dict:
-    try:
-        scene = get_scene(scene_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if frame_idx < 0 or frame_idx >= len(scene.frames):
-        raise HTTPException(status_code=404, detail=f"frame_idx must be in [0, {len(scene.frames) - 1}]")
-
-    t0 = time.perf_counter()
-    frame = scene.frames[frame_idx]
-    forecaster = get_forecaster()
-
-    base_forecasts = forecaster.forecast_scene_frame(scene, frame_idx)
-    base_plan, _ = plan_ego_trajectory(
-        frame.ego_pose, base_forecasts, frame.tracked_boxes, hd_map=scene.hd_map
-    )
-
-    extra_boxes = [obstacle_to_box(obs) for obs in req.obstacles]
-    cf_forecasts = forecaster.forecast_scene_frame(scene, frame_idx, extra_agents=extra_boxes)
-    all_boxes = list(frame.tracked_boxes) + extra_boxes
-    cf_plan, cf_candidates = plan_ego_trajectory(
-        frame.ego_pose, cf_forecasts, all_boxes, hd_map=scene.hd_map
-    )
-    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-
     get_store().save_replay(
         {
             "scene_id": scene_id,
-            "frame_idx": frame_idx,
+            "frame_idx": result.frames[0].frame_idx,
             "num_obstacles": len(req.obstacles),
             "obstacle_kinds": [o.kind for o in req.obstacles],
-            "baseline_action": base_plan.action,
-            "counterfactual_action": cf_plan.action,
-            "min_clearance_m": cf_plan.min_clearance_m,
-            "min_ttc_s": cf_plan.min_ttc_s,
-            "is_safe": cf_plan.is_safe,
+            "outcome": result.outcome,
+            "closest_m": result.closest_m,
             "inference_ms": elapsed_ms,
         }
     )
-
-    return {
-        "scene_id": scene_id,
-        "frame_idx": frame_idx,
-        "injected_boxes": [b.model_dump() for b in extra_boxes],
-        "tracked_boxes": [b.model_dump() for b in all_boxes],
-        "forecasts": [fc.model_dump() for fc in cf_forecasts],
-        "baseline_plan": base_plan.model_dump(),
-        "plan": cf_plan.model_dump(),
-        "candidates": [c.model_dump() for c in cf_candidates[:6]],
-        "inference_ms": elapsed_ms,
-    }
+    return {"scene_id": scene_id, **result.model_dump(), "inference_ms": elapsed_ms}
 
 
 @app.get("/api/evals")

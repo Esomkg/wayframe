@@ -31,24 +31,29 @@ with sync_playwright() as p:
 
     scenes = page.locator("select").first
     for scene in scenes.locator("option").evaluate_all("els => els.map(e => e.value)"):
-        with page.expect_response(lambda r, s=scene: f"/scenes/{s}/frames/" in r.url) as reply:
-            if scenes.input_value() == scene:
-                page.get_by_label("Reset timeline").click()
-            else:
+        if scenes.input_value() != scene:
+            with page.expect_response(lambda r, s=scene: r.url.endswith(f"/scenes/{s}/playback")) as reply:
                 scenes.select_option(scene)
-        assert reply.value.ok, scene
+            assert reply.value.ok, scene
+            page.wait_for_selector("canvas")
         page.wait_for_timeout(3000)
         labels = page.evaluate(LABELS)
         assert labels and all(labels), f"{scene}: empty label in {labels}"
         print(f"{scene}: {len(labels)} labels")
 
+    page.get_by_label("Play", exact=True).click()
+    page.wait_for_function("() => Number(document.querySelector('input[type=range]').value) > 5")
+    page.get_by_label("Pause").click()
+
     with page.expect_response(
-        lambda r: r.url.endswith("/counterfactual") and r.request.method == "POST"
+        lambda r: r.url.endswith("/simulate") and r.request.method == "POST"
     ) as replan:
         page.get_by_role("button", name="Quick Drop").click()
     assert replan.value.ok
     assert json.loads(replan.value.request.post_data)["obstacles"]
+    page.wait_for_selector("text=/Closest it came|could not avoid/")
     page.wait_for_timeout(2000)
+    print(page.get_by_role("status").first.inner_text())
     assert any(label.startswith("CF") for label in page.evaluate(LABELS)), "dropped hazard has no label"
     assert not errors, errors
     browser.close()

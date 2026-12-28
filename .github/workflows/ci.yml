@@ -65,7 +65,7 @@ jobs:
           python-version: "3.12"
       - name: Build the Lambda package
         run: |
-          pip install numpy scipy pydantic boto3
+          pip install numpy scipy pydantic onnxruntime boto3
           ./scripts/build_lambda.sh
       - name: Run it like Lambda does
         run: python -I scripts/check_lambda.py dist/lambda_pkg
