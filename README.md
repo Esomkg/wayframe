@@ -69,9 +69,10 @@ Forecasts are scored on the four app scenes over 5 s, from real tracker output. 
 
 ## Closed-Loop Driving
 
-In the studio the car follows its own plan for 8 s and replans every 0.2 s. A dropped obstacle stays fixed to the road (a jaywalker walks across, a cut-in merges in front), and the car steers around it, slows, or stops. The studio says which, and how close it came.
+In the studio the car follows its own plan for 20 s and replans every 0.2 s. The scenes were scripted for 4 s, so these drives add road and later traffic; the benchmarks above still use the original 4 s. A dropped obstacle stays fixed to the road (a jaywalker walks across, a cut-in merges in front), and the car steers around it, slows, or stops. The studio says which, and how close it came.
 
 - **It can still crash.** Something dropped about 12 m ahead at 50 km/h is too close to stop for, and is usually hit.
+- **It can get boxed in.** After stopping it waits 2 s, then edges past, crossing the centre line if that is clear. It cannot reverse, so if it stops too close to something it stays there.
 - **Nobody else reacts.** Other cars and people keep their scripted motion, whatever the car does.
 - **LiDAR is not re-scanned after a drop.** Dropped obstacles have no LiDAR points, and the road is shown as scanned from the nearest place on the original drive. The planner is told exactly where the obstacle is.
 

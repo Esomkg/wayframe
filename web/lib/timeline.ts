@@ -98,6 +98,13 @@ export function buildTimeline(playback: Playback, simulation: Simulation | null)
     return { ego: f.ego_pose, boxes: f.tracked_boxes, forecasts, plan, scanFrame };
   });
 
+  // A distant agent can be misread at first, so go by what it looked like most of the time
+  for (const track of tracks.values()) {
+    const seen = new Map<AgentClass, number>();
+    track.boxes.forEach((b) => b && seen.set(b.agent_class, (seen.get(b.agent_class) ?? 0) + 1));
+    track.agentClass = [...seen].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
+  }
+
   return { laneY: playback.lane_y, frames, tracks: [...tracks.values()] };
 }
 

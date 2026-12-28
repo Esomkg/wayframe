@@ -16,7 +16,7 @@ import json
 import math
 import os
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,7 +24,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from wayframe.forecasting.runtime import ONNXMotionForecaster
-from wayframe.perception.scenes import _SCENE_SCRIPTS, build_scene, generate_urban_scenes, get_scene
+from wayframe.perception.scenes import build_scene, generate_urban_scenes, get_scene, long_script
 from wayframe.planner.frenet import (
     EgoMotion,
     EgoRollout,
@@ -42,15 +42,26 @@ from wayframe.schema import (
     PlannedTrajectory,
 )
 
-DRIVE_FRAMES = 80
+DRIVE_FRAMES = 200  # 20 s
 REPLAN_EVERY = 2  # frames: the planner works in 0.2 s steps and frames are 0.1 s apart
 EGO_HALF_M = (2.3, 0.98)
 AgentScript = Callable[[float], tuple[OrientedBox3D, list[OrientedBox3D]]]
 JAYWALKER_CLEAR_M = 6.0  # how far past the car's path a jaywalker walks before stopping
 
 
-# Tuned on random scenes: with the default, the car clings to its last choice of path and waits longer
-DRIVING_CONFIG = PlannerConfig(change_of_mind_weight=1.5, blocked_lane_weight=10.0)
+# Tuned on random scenes: with the defaults, the car clings to its last choice of path and waits longer
+DRIVING_CONFIG = PlannerConfig(
+    change_of_mind_weight=1.5, blocked_lane_weight=10.0, boxed_in_weight=30.0, parked_margin_growth_mps=0.05,
+    ego_box_turns=True, ignore_beyond_m=8.0,
+)
+
+# After waiting a while, edge past what is parked in the way: closer, slower and across the centre line
+# if that is clear. The rules about people and moving traffic stay the same.
+EDGE_PAST_CONFIG = replace(
+    DRIVING_CONFIG, parked_margin_m=0.1, parked_margin_growth_mps=0.0, oncoming_weight=4.0, min_lane_change_m=6.0
+)
+PATIENCE_S = 2.0
+EDGE_PAST_M = 20.0  # how far it keeps doing so after setting off
 
 
 class EgoState(BaseModel):
@@ -123,6 +134,8 @@ class _Pilot:
     _rollout: EgoRollout | None = field(default=None)
     _start: EgoState | None = field(default=None)
     _elapsed: int = 0
+    _waited_s: float = 0.0
+    _edge_past_to: float = -math.inf  # x
 
     @property
     def due(self) -> bool:
@@ -133,9 +146,12 @@ class _Pilot:
     ) -> PlannedTrajectory:
         """Make a new plan from forecasts and boxes in the car's frame."""
         s = self.state
+        if self._waited_s >= PATIENCE_S:
+            self._edge_past_to = s.x + EDGE_PAST_M
+        config = EDGE_PAST_CONFIG if s.x < self._edge_past_to else self.config
         motion = EgoMotion(s.cruise_speed, s.y - s.lane_y, s.slope, s.curvature, s.previous_target)
         best, self._rollout = plan_from_motion(
-            s.pose(template), s.speed, motion, forecasts, boxes, config=self.config, hd_map=hd_map, keep=1
+            s.pose(template), s.speed, motion, forecasts, boxes, config=config, hd_map=hd_map, keep=1
         )
         self._start, self._elapsed = s, 0
         self.state = s.model_copy(update={"previous_target": best[0].lateral_offset_m})
@@ -151,6 +167,7 @@ class _Pilot:
         speed = max(0.0, start.speed + accel * t)
         travelled = 0.5 * (start.speed + speed) * t
         y, slope, curvature = roll.path.at(travelled)
+        self._waited_s = self._waited_s + self.dt if speed < 0.3 else 0.0
         self.state = self.state.model_copy(
             update={
                 "x": float(start.x + travelled), "y": start.y + float(y), "speed": float(speed),
@@ -182,8 +199,9 @@ class _SceneDriver:
         self.states.append(self.pilot.state)
         forecasts, plan = None, None
         if self.pilot.due:
-            forecasts = self.forecaster.forecast_scene_frame(scene, frame_idx)
-            plan = self.pilot.plan(forecasts, seen.tracked_boxes, scene.hd_map, seen.ego_pose)
+            road = map_near(scene.hd_map, seen.ego_pose.x)
+            forecasts = self.forecaster.forecast_scene_frame(scene, frame_idx, hd_map=road)
+            plan = self.pilot.plan(forecasts, seen.tracked_boxes, road, seen.ego_pose)
         self.frames.append(_world_frame(frame_idx, seen.ego_pose, seen.ego_pose, seen.tracked_boxes, forecasts, plan))
         self.pilot.advance()
 
@@ -209,7 +227,7 @@ def _world_frame(
     )
 
 
-def extend_map(hd_map: HDMap, extra_m: float = 160.0) -> HDMap:
+def extend_map(hd_map: HDMap, extra_m: float = 320.0, spacing_m: float = 5.0) -> HDMap:
     """Continue lanes that run off the far edge of the map.
 
     The maps were drawn for a 4 s clip. Without this, a longer drive reaches the edge and the planner
@@ -223,15 +241,25 @@ def extend_map(hd_map: HDMap, extra_m: float = 160.0) -> HDMap:
         end, before = (pts[-1], pts[-2]) if far_last else (pts[0], pts[1])
         run = end[0] - before[0]
         if end[0] >= edge - 5.0 and run > 0.0 and abs(end[1] - before[1]) < 0.05 * run:
-            extra = (end[0] + extra_m, end[1], end[2])
-            pts = [*pts, extra] if far_last else [extra, *pts]
+            extra = [(end[0] + d, end[1], end[2]) for d in np.arange(spacing_m, extra_m + 1e-6, spacing_m)]
+            pts = [*pts, *extra] if far_last else [*reversed(extra), *pts]
         lanes.append(lane.model_copy(update={"points": pts}))
+    return hd_map.model_copy(update={"lanes": lanes})
+
+
+def map_near(hd_map: HDMap, x: float, behind_m: float = 40.0, ahead_m: float = 100.0) -> HDMap:
+    """The part of the map around the car, about as much road as the forecaster was trained with."""
+    lanes = []
+    for lane in hd_map.lanes:
+        pts = [p for p in lane.points if x - behind_m <= p[0] <= x + ahead_m]
+        if len(pts) >= 2:
+            lanes.append(lane.model_copy(update={"points": pts}))
     return hd_map.model_copy(update={"lanes": lanes})
 
 
 def drive_scene(scene_id: str, forecaster: ONNXMotionForecaster, n_frames: int = DRIVE_FRAMES) -> DrivenScene:
     """Simulate a named scene with the car driving itself."""
-    return drive(get_scene(scene_id), _SCENE_SCRIPTS[scene_id], forecaster, n_frames)
+    return drive(get_scene(scene_id), lambda t: long_script(scene_id, t), forecaster, n_frames)
 
 
 def drive(
@@ -300,10 +328,8 @@ def _shift_box(box: OrientedBox3D, dx: float, dy: float) -> OrientedBox3D:
 
 
 def _shift_forecast(fc: AgentForecast, dx: float, dy: float) -> AgentForecast:
-    modes = [
-        m.model_copy(update={"waypoints": [(round(x + dx, 2), round(y + dy, 2)) for x, y in m.waypoints]})
-        for m in fc.modes
-    ]
+    paths = np.round(np.array([m.waypoints for m in fc.modes]) + (dx, dy), 2).tolist()
+    modes = [m.model_copy(update={"waypoints": [(x, y) for x, y in p]}) for m, p in zip(fc.modes, paths)]
     return fc.model_copy(update={"modes": modes})
 
 
@@ -335,12 +361,13 @@ def simulate_obstacles(
         closest = min(closest, gap)
         forecasts, plan = None, None
         if pilot.due and hit_frame is None:
-            forecasts = forecaster.forecast_scene_frame(scene, f, extra_agents=extra)
+            road = map_near(scene.hd_map, ego.x)
+            forecasts = forecaster.forecast_scene_frame(scene, f, extra_agents=extra, hd_map=road)
             dx, dy = rx - ego.x, ry - ego.y
             plan = pilot.plan(
                 [_shift_forecast(fc, dx, dy) for fc in forecasts],
                 [_shift_box(b, dx, dy) for b in boxes],
-                scene.hd_map,
+                road,
                 seen.ego_pose,
             )
         frames.append(_world_frame(f, ego, seen.ego_pose, boxes, forecasts, plan))

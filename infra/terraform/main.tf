@@ -192,8 +192,8 @@ resource "aws_lambda_function" "api" {
   role          = aws_iam_role.lambda.arn
   handler       = "wayframe.api.app.handler"
   runtime       = "python3.12" # ONNX Runtime wheels need the newer glibc that 3.12 runs on
-  memory_size   = 1024
-  timeout       = 15
+  memory_size   = 1769         # the size at which Lambda gives a full CPU core: replanning is all CPU
+  timeout       = 30
 
   # Caps how much a public endpoint can cost. -1 means no cap; see variables.tf
   reserved_concurrent_executions = var.lambda_max_concurrency

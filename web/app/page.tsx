@@ -54,7 +54,7 @@ const OBSTACLE_PRESETS: { kind: ObstacleKind; label: string; desc: string }[] = 
 
 const MAX_OBSTACLES = 12;
 // Dropping something this close to the end leaves no time to see what the car does, so start again
-const LAST_DROP_FRAME = 45;
+const REACTION_FRAMES = 60;
 const REPLAY_LEAD_FRAMES = 5;
 
 interface LoadedScene {
@@ -126,7 +126,7 @@ export default function WayframeStudioPage() {
     [loaded, simulation]
   );
   const frame = timeline?.frames[frameIdx] ?? null;
-  const lastFrame = (timeline?.frames.length ?? 80) - 1;
+  const lastFrame = (timeline?.frames.length ?? 1) - 1;
   const outcome = simulation && describeOutcome(simulation);
 
   const seek = useCallback((time: number) => {
@@ -249,7 +249,7 @@ export default function WayframeStudioPage() {
   };
 
   const leaveTimeToReact = () => {
-    if (clock.current > LAST_DROP_FRAME) seek(0);
+    if (clock.current > lastFrame - REACTION_FRAMES) seek(0);
   };
 
   const toggleDropMode = () => {
