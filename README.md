@@ -105,7 +105,7 @@ GitHub's machines do the work, and no AWS keys are stored.
 1. **Once:** sign in to the AWS console, open CloudShell (the `>_` icon), and run this with your own email for billing alerts:
 
    ```bash
-   curl -fsSLO https://raw.githubusercontent.com/Esomkg/wayframe/main/infra/bootstrap/github-deploy.yaml && aws cloudformation deploy --region eu-north-1 --stack-name wayframe-deployer --template-file github-deploy.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides AlertEmail=you@example.com && aws sts get-caller-identity --query Account --output text
+   git clone https://github.com/Esomkg/wayframe.git && ./wayframe/infra/bootstrap/setup.sh you@example.com
    ```
 
    It prints your 12-digit AWS account ID.
