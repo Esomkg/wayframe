@@ -15,7 +15,8 @@ aws cloudformation deploy --region us-east-1 --stack-name wayframe-billing-alert
 # An account can only trust GitHub once, so reuse that if another project already set it up. Keep it
 # in this stack if this stack is what created it, or running setup again would remove it.
 CREATE_PROVIDER=true
-if aws iam list-open-id-connect-providers --output text | grep -q "token.actions.githubusercontent.com" &&
+PROVIDERS="$(aws iam list-open-id-connect-providers --output text)"
+if [[ "$PROVIDERS" == *token.actions.githubusercontent.com* ]] &&
   ! aws cloudformation describe-stack-resource --region "$REGION" --stack-name wayframe-deployer \
     --logical-resource-id GitHubProvider >/dev/null 2>&1; then
   CREATE_PROVIDER=false
