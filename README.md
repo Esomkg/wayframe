@@ -94,7 +94,25 @@ pytest
 ruff check wayframe tests
 ```
 
-## AWS Deployment (`infra/terraform/` + `scripts/deploy_aws.sh`)
+## AWS Deployment
+
+### From GitHub (nothing to install)
+
+GitHub's machines do the work, and no AWS keys are stored.
+
+1. **Once:** sign in to the AWS console, open CloudShell (the `>_` icon), and run this with your own email for billing alerts:
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/Esomkg/wayframe/main/infra/bootstrap/github-deploy.yaml && aws cloudformation deploy --region eu-west-2 --stack-name wayframe-deployer --template-file github-deploy.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides AlertEmail=you@example.com && aws sts get-caller-identity --query Account --output text
+   ```
+
+   It prints your 12-digit AWS account ID.
+2. On GitHub, open **Actions > Deploy > Run workflow**, enter the account ID and choose `plan` to see what would be created.
+3. Run it again with `deploy`. The run's summary page shows the live address. Choose `destroy` to remove the site.
+
+This repository is public, so its workflow logs are too. The account ID is masked in them.
+
+### From your own computer
 
 You need an AWS account, plus `terraform`, the `aws` CLI (signed in), `npm`, `zip`, and the Python environment from the Quickstart.
 

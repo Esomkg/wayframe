@@ -140,6 +140,8 @@ data "aws_iam_policy_document" "lambda_assume" {
 resource "aws_iam_role" "lambda" {
   name               = "${var.project_name}-lambda-role-${random_id.suffix.hex}"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+
+  permissions_boundary = var.lambda_permissions_boundary
 }
 
 resource "aws_iam_role_policy_attachment" "lambda_logs" {

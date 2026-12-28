@@ -1,0 +1,97 @@
+name: Deploy
+
+# Started by hand only. See "AWS Deployment" in the README for the one-time AWS setup.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "plan shows what would change; deploy does it; destroy removes the site"
+        type: choice
+        options: [plan, deploy, destroy]
+        default: plan
+      aws_account_id:
+        description: "Your 12-digit AWS account ID"
+        required: true
+      confirm_destroy:
+        description: "Only for destroy: type wayframe"
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy
+
+env:
+  AWS_REGION: eu-west-2
+
+jobs:
+  deploy:
+    # AWS only accepts the main branch, so stop early with a clear reason elsewhere
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ACTION: ${{ inputs.action }}
+      CONFIRM: ${{ inputs.confirm_destroy }}
+    steps:
+      - name: Check the form
+        run: |
+          # Read from the event file: GitHub prints inputs passed any other way before they are masked
+          ACCOUNT_ID="$(jq -r '.inputs.aws_account_id' "$GITHUB_EVENT_PATH")"
+          echo "::add-mask::$ACCOUNT_ID"
+          [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || { echo "::error::The AWS account ID must be 12 digits, without dashes"; exit 1; }
+          if [ "$ACTION" = destroy ] && [ "$CONFIRM" != wayframe ]; then
+            echo "::error::To destroy the site, type wayframe in the confirm box"
+            exit 1
+          fi
+          echo "ACCOUNT_ID=$ACCOUNT_ID" >>"$GITHUB_ENV"
+      # Pinned to exact commits, because these run next to an AWS sign-in
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_wrapper: false
+      - name: Install build tools
+        run: |
+          pip install numpy scipy pydantic playwright
+          playwright install --with-deps chromium
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6
+        with:
+          role-to-assume: arn:aws:iam::${{ env.ACCOUNT_ID }}:role/wayframe-github-deploy
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Keep Terraform's record in S3
+        working-directory: infra/terraform
+        run: |
+          cat >backend_override.tf <<EOF
+          terraform {
+            backend "s3" {
+              bucket       = "wayframe-tfstate-${ACCOUNT_ID}-${AWS_REGION}"
+              key          = "wayframe.tfstate"
+              region       = "${AWS_REGION}"
+              use_lockfile = true
+            }
+          }
+          EOF
+      - name: Run
+        id: run
+        env:
+          TF_VAR_aws_region: ${{ env.AWS_REGION }}
+          TF_VAR_lambda_permissions_boundary: arn:aws:iam::${{ env.ACCOUNT_ID }}:policy/wayframe-api-boundary
+          TF_IN_AUTOMATION: "1"
+        run: ./scripts/deploy_aws.sh "$ACTION"
+      - name: Test the live site in a real browser
+        if: inputs.action == 'deploy'
+        env:
+          STUDIO_URL: ${{ steps.run.outputs.studio_url }}
+        run: python scripts/check_studio.py "$STUDIO_URL"

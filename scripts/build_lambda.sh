@@ -28,7 +28,7 @@ mkdir -p "$PKG_DIR/artifacts"
   "numpy>=1.26,<3.0" "onnxruntime>=1.18,<2.0"
 
 echo "Building the scenes..."
-cp -r "$ROOT_DIR/wayframe" "$PKG_DIR/"
+cp -R "$ROOT_DIR/wayframe" "$PKG_DIR/"
 cp "$ROOT_DIR"/artifacts/{mtr_forecaster.onnx,eval_report.json,onnx_parity_report.json} "$PKG_DIR/artifacts/"
 env -u WAYFRAME_SCENE_CACHE PYTHONPATH="$ROOT_DIR" "$PYTHON" -c \
   "import sys; from wayframe.perception.scenes import export_scenes; export_scenes(sys.argv[1])" \

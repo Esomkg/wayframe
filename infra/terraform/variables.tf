@@ -21,3 +21,9 @@ variable "lambda_max_concurrency" {
   type        = number
   default     = -1
 }
+
+variable "lambda_permissions_boundary" {
+  description = "ARN of a policy capping what the API role may do. Set by the GitHub deploy, which AWS only lets create the role with it"
+  type        = string
+  default     = null
+}
