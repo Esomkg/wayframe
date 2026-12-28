@@ -11,8 +11,8 @@ MAX_BYTES=262144000 # Lambda's 250 MB limit for the unzipped package
 PYTHON="${PYTHON:-python3}"
 
 command -v zip >/dev/null || { echo "Missing 'zip': please install it." >&2; exit 1; }
-if ! PYTHONPATH="$ROOT_DIR" "$PYTHON" -c "import numpy, scipy, pydantic" 2>/dev/null; then
-  echo "Building the scenes needs numpy, scipy and pydantic. Follow the README Quickstart first." >&2
+if ! PYTHONPATH="$ROOT_DIR" "$PYTHON" -c "import numpy, scipy, pydantic, onnxruntime" 2>/dev/null; then
+  echo "Building the scenes needs numpy, scipy, pydantic and onnxruntime. Follow the README Quickstart first." >&2
   exit 1
 fi
 
@@ -31,7 +31,7 @@ echo "Building the scenes..."
 cp -R "$ROOT_DIR/wayframe" "$PKG_DIR/"
 cp "$ROOT_DIR"/artifacts/{mtr_forecaster.onnx,eval_report.json,onnx_parity_report.json} "$PKG_DIR/artifacts/"
 env -u WAYFRAME_SCENE_CACHE PYTHONPATH="$ROOT_DIR" "$PYTHON" -c \
-  "import sys; from wayframe.perception.scenes import export_scenes; export_scenes(sys.argv[1])" \
+  "import sys; from wayframe.planner.closed_loop import export_driven_scenes; export_driven_scenes(sys.argv[1])" \
   "$PKG_DIR/artifacts/scenes.json.gz"
 
 find "$PKG_DIR" -type d \( -name __pycache__ -o -name tests -o -name bin \) -prune -exec rm -rf {} +

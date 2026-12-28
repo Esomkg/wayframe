@@ -12,20 +12,28 @@ from fastapi.testclient import TestClient
 
 from wayframe.api.app import app
 from wayframe.api.store import TelemetryStore
-from wayframe.perception import scenes
+from wayframe.planner import closed_loop
 
 
-def test_prebuilt_scenes_match_generated_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    original = scenes.generate_urban_scenes()
+def test_prebuilt_scenes_match_driven_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = closed_loop.load_driven_scene("soma-construction-zone")
+    playback = closed_loop.load_playback("soma-construction-zone")
+    caches = [closed_loop.load_driven_scene, closed_loop.load_playback, closed_loop._prebuilt_scenes]
+    monkeypatch.setattr(closed_loop, "generate_urban_scenes", lambda: {"soma-construction-zone": None})
     path = tmp_path / "scenes.json.gz"
-    scenes.export_scenes(path)
-    monkeypatch.setenv(scenes.SCENE_CACHE_ENV, str(path))
+    closed_loop.export_driven_scenes(path)
+    monkeypatch.setenv(closed_loop.SCENE_CACHE_ENV, str(path))
     try:
-        scenes.generate_urban_scenes.cache_clear()
-        assert scenes.generate_urban_scenes() == original
+        for cache in caches:
+            cache.cache_clear()
+        prebuilt = closed_loop.load_driven_scene("soma-construction-zone")
+        assert prebuilt.frames == original.frames
+        assert prebuilt.states == original.states
+        assert closed_loop.load_playback("soma-construction-zone") == playback
     finally:
         monkeypatch.undo()
-        scenes.generate_urban_scenes.cache_clear()
+        for cache in caches:
+            cache.cache_clear()
 
 
 def test_api_imports_without_scipy_or_torch() -> None:

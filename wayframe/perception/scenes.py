@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import gzip
-import json
 import math
-import os
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 
@@ -123,6 +121,14 @@ def _arc_points(
     ]
 
 
+class Driver(Protocol):
+    """Decides where the car goes while a scene is being simulated."""
+
+    def ego_pose(self, frame_idx: int, scripted: OrientedBox3D) -> OrientedBox3D: ...
+
+    def observe(self, scene: DrivingScene, frame_idx: int) -> None: ...
+
+
 # Scripted (ego, agents) motion of each named scene, so evaluation can read true positions past the last frame
 _SCENE_SCRIPTS: dict[str, Callable[[float], tuple[OrientedBox3D, list[OrientedBox3D]]]] = {}
 
@@ -137,18 +143,27 @@ def build_scene(
     n_frames: int = 40,
     dt_s: float = 0.1,
     seed: int = 42,
+    driver: Driver | None = None,
 ) -> DrivingScene:
+    """Simulate LiDAR and tracking for a scripted scene.
+
+    With a `driver`, the car goes where the driver takes it instead of following the script.
+    """
     # Imported here because these need SciPy, which the deployed API does not ship
     from wayframe.perception.lidar import run_lidar_perception
     from wayframe.perception.tracker import AB3DMOTTracker
 
     rng = np.random.default_rng(seed)
     tracker = AB3DMOTTracker(dt=dt_s, max_age=6, min_hits=1)
-    frames: list[SceneFrame] = []
+    scene = DrivingScene(
+        scene_id=scene_id, name=name, description=description, city=city, dt_s=dt_s, hd_map=hd_map, frames=[]
+    )
 
     for f in range(n_frames):
         t = round(f * dt_s, 2)
         ego, gt_agents = agent_fn(t)
+        if driver is not None:
+            ego = driver.ego_pose(f, ego)
 
         # Generate LiDAR sweep in ego-local coordinates (centered at ego x,y=0,0 for perception)
         ground_env = _sample_ground_and_environment(0.0, 0.0, rng)
@@ -182,7 +197,7 @@ def build_scene(
         stride_idx = np.linspace(0, len(cloud) - 1, min(len(cloud), 1850), dtype=int)
         pts_list = np.round(cloud[stride_idx].astype(np.float64), 2).tolist()
 
-        frames.append(
+        scene.frames.append(
             SceneFrame(
                 frame_idx=f,
                 timestamp_s=t,
@@ -194,15 +209,10 @@ def build_scene(
             )
         )
 
-    return DrivingScene(
-        scene_id=scene_id,
-        name=name,
-        description=description,
-        city=city,
-        dt_s=dt_s,
-        hd_map=hd_map,
-        frames=frames,
-    )
+        if driver is not None:
+            driver.observe(scene, f)
+
+    return scene
 
 
 def _left_turn_pose(travelled: float, speed: float) -> tuple[float, float, float, float]:
@@ -425,24 +435,9 @@ def _scene_construction_zone() -> DrivingScene:
     )
 
 
-SCENE_CACHE_ENV = "WAYFRAME_SCENE_CACHE"
-
-
-def export_scenes(path: str | Path) -> None:
-    """Write all scenes to a gzipped JSON file, for servers that should not run perception."""
-    payload = [s.model_dump(mode="json") for s in generate_urban_scenes().values()]
-    with gzip.open(path, "wt", encoding="utf-8") as fh:
-        json.dump(payload, fh, separators=(",", ":"))
-
-
 @lru_cache(maxsize=1)
 def generate_urban_scenes() -> dict[str, DrivingScene]:
-    """Return all 4 deterministic scenes, from the prebuilt file if WAYFRAME_SCENE_CACHE is set."""
-    prebuilt = os.getenv(SCENE_CACHE_ENV)
-    if prebuilt:
-        with gzip.open(prebuilt, "rt", encoding="utf-8") as fh:
-            loaded = [DrivingScene.model_validate(s) for s in json.load(fh)]
-        return {s.scene_id: s for s in loaded}
+    """Return all 4 deterministic scenes."""
     scenes = [
         _scene_sf_intersection(),
         _scene_highway_merge(),
@@ -462,8 +457,6 @@ def get_scene(scene_id: str) -> DrivingScene:
 def scene_ground_truth(scene_id: str, t: float) -> list[OrientedBox3D]:
     """True agent boxes in world coordinates at time `t` (seconds) of a named scene."""
     get_scene(scene_id)
-    if scene_id not in _SCENE_SCRIPTS:
-        raise RuntimeError(f"Scene scripts are not loaded: unset {SCENE_CACHE_ENV} to evaluate")
     return _SCENE_SCRIPTS[scene_id](t)[1]
 
 
@@ -485,18 +478,3 @@ def collect_track_histories(
                     box.model_copy(update={"x": box.x + dx, "y": box.y + dy})
                 )
     return histories
-
-
-def list_scene_metadata() -> list[dict]:
-    return [
-        {
-            "scene_id": s.scene_id,
-            "name": s.name,
-            "description": s.description,
-            "city": s.city,
-            "num_frames": len(s.frames),
-            "dt_s": s.dt_s,
-            "num_lanes": len(s.hd_map.lanes),
-        }
-        for s in generate_urban_scenes().values()
-    ]

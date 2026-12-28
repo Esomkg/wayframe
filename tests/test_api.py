@@ -1,4 +1,4 @@
-"""Tests for M4: FastAPI/Mangum inference & counterfactual replay endpoints."""
+"""Tests for M4: FastAPI/Mangum playback & obstacle simulation endpoints."""
 
 from __future__ import annotations
 
@@ -21,44 +21,37 @@ def test_health_and_scenes_list() -> None:
     assert len(rs.json()["scenes"]) == 4
 
 
-def test_scene_frame_and_counterfactual_replay() -> None:
-    rf = client.get("/api/scenes/sf-market-intersection/frames/12")
-    assert rf.status_code == 200
-    frame_data = rf.json()
-    assert len(frame_data["lidar_points"]) > 1000
-    assert len(frame_data["forecasts"]) == len(frame_data["tracked_boxes"])
-    assert len(frame_data["forecasts"]) >= 2
-    assert "plan" in frame_data
+def test_playback_and_simulation() -> None:
+    detail = client.get("/api/scenes/sf-market-intersection").json()
+    playback = client.get("/api/scenes/sf-market-intersection/playback")
+    assert playback.status_code == 200
+    frames = playback.json()["frames"]
+    assert len(frames) == detail["num_frames"]
+    assert all(len(f["lidar"]) > 5000 and len(f["lidar"]) % 5 == 0 for f in frames)
+    assert frames[0]["plan"] and frames[0]["forecasts"]
+    # Coordinates are fixed to the road, so the plan starts near the car wherever it has got to
+    last = [f for f in frames if f["plan"]][-1]
+    assert abs(last["plan"]["waypoints"][0][0] - last["ego_pose"]["x"]) < 5.0
 
-    rcf = client.post(
-        "/api/scenes/sf-market-intersection/frames/12/counterfactual",
-        json={
-            "obstacles": [
-                {"obstacle_id": "jw-99", "kind": "jaywalker", "x": 11.0, "y": -0.6, "vy": 1.5}
-            ]
-        },
-    )
-    assert rcf.status_code == 200
-    cf_data = rcf.json()
-    assert len(cf_data["injected_boxes"]) == 1
-    assert "baseline_plan" in cf_data
-    assert "plan" in cf_data
-
-    rr = client.get("/api/replays")
-    assert rr.status_code == 200
-    assert len(rr.json()["replays"]) >= 1
+    ego = frames[12]["ego_pose"]
+    drop = {"obstacle_id": "s-1", "kind": "stalled_vehicle", "x": ego["x"] + 25, "y": ego["y"], "from_frame": 12}
+    r = client.post("/api/scenes/sf-market-intersection/simulate", json={"obstacles": [drop]})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["frames"][0]["frame_idx"] == 12
+    assert body["frames"][-1]["frame_idx"] == detail["num_frames"] - 1
+    assert body["outcome"] != "hit"
+    assert client.get("/api/replays").json()["replays"][0]["outcome"] == body["outcome"]
 
 
-def test_counterfactual_rejects_excessive_obstacles() -> None:
-    too_many = [
-        {"obstacle_id": f"o-{i}", "kind": "construction_cone", "x": 10.0 + i, "y": 0.0}
-        for i in range(13)
-    ]
-    r = client.post(
-        "/api/scenes/sf-market-intersection/frames/12/counterfactual",
-        json={"obstacles": too_many},
-    )
-    assert r.status_code == 422
+def test_bad_simulation_requests_are_rejected() -> None:
+    cone = {"obstacle_id": "o", "kind": "construction_cone", "x": 10.0, "y": 0.0, "from_frame": 0}
+    url = "/api/scenes/sf-market-intersection/simulate"
+    assert client.post(url, json={"obstacles": []}).status_code == 422
+    assert client.post(url, json={"obstacles": [cone] * 13}).status_code == 422
+    assert client.post(url, json={"obstacles": [{**cone, "from_frame": 80}]}).status_code == 422
+    assert client.post("/api/scenes/nowhere/simulate", json={"obstacles": [cone]}).status_code == 404
+    assert client.get("/api/scenes/nowhere/playback").status_code == 404
 
 
 def test_evals_endpoint() -> None:

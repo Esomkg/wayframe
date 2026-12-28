@@ -25,7 +25,8 @@ Waymo-style **3D Autonomous Perception, VectorNet/MTR Multi-Modal Motion Forecas
                             ▼
 ┌────────────────────────────────────────────────────────┐
 │ 3. Counterfactual Planner & Eval Gate (planner/, evals)│
-│  • Click-to-Drop Hazards (Jaywalker / Stalled / Cut-In)│
+│  • Closed Loop: the car drives its own plan (5 Hz)     │
+│  • Drop Hazards on the Road (Jaywalker/Stalled/Cut-In) │
 │  • 108-Candidate Frenet/MPC Lattice + Safety Critic     │
 │  • CI Gate: minADE@6, minFDE@6, MR@2m, MOTA, Collisions│
 └───────────────────────────┬────────────────────────────┘
@@ -63,8 +64,18 @@ Forecasts are scored on the four app scenes over 5 s, from real tracker output. 
 
 - In the gated jaywalker scenario the planner still goes ahead of him (`scenarios_failed_to_yield`: 1). The only contact-free moves it has there are to speed up slightly, because scripted cars and people do not react to a car that waits.
 - The planner fails the reported stress test: a jaywalker 12 m ahead in the SF intersection while a car turns left across the ego lane and a pedestrian crosses.
-- The planner is cautious in the roadworks scene. It often waits behind the barrier rather than merging around it.
+- In the single-plan evaluation the planner is cautious in the roadworks scene and often waits behind the barrier. When driving (below) it goes around.
 - Planner collisions are checked against the agents' true future positions. Each plan is followed for 5 s without replanning.
+
+## Closed-Loop Driving
+
+In the studio the car follows its own plan for 8 s and replans every 0.2 s. A dropped obstacle stays fixed to the road (a jaywalker walks across, a cut-in merges in front), and the car steers around it, slows, or stops. The studio says which, and how close it came.
+
+- **It can still crash.** Something dropped about 12 m ahead at 50 km/h is too close to stop for, and is usually hit.
+- **Nobody else reacts.** Other cars and people keep their scripted motion, whatever the car does.
+- **LiDAR is not re-scanned after a drop.** Dropped obstacles have no LiDAR points, and the road is shown as scanned from the nearest place on the original drive. The planner is told exactly where the obstacle is.
+
+`GET /api/scenes/{id}/playback` returns a whole drive. `POST /api/scenes/{id}/simulate` drives on from the moment obstacles are dropped.
 
 ## Quickstart (Local)
 

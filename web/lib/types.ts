@@ -72,35 +72,42 @@ export interface SceneDetail extends SceneMetadata {
   hd_map: HDMap;
 }
 
-export interface FrameBundle {
-  scene_id: string;
+/** One moment of a drive, in world coordinates. Plans and forecasts come only when the car replans. */
+export interface DrivenFrame {
   frame_idx: number;
-  timestamp_s: number;
   ego_pose: OrientedBox3D;
-  lidar_points: number[][];
-  gt_boxes: OrientedBox3D[];
-  detected_boxes: OrientedBox3D[];
   tracked_boxes: OrientedBox3D[];
-  forecasts: AgentForecast[];
-  plan: PlannedTrajectory;
-  baseline_plan?: PlannedTrajectory | null;
-  candidates: PlannedTrajectory[];
+  forecasts: AgentForecast[] | null;
+  plan: PlannedTrajectory | null;
+}
+
+export interface Playback {
+  scene_id: string;
+  lane_y: number;
+  /** `lidar` is flat groups of five: x, y, z in cm, intensity in %, class. */
+  frames: (DrivenFrame & { lidar: number[] })[];
+}
+
+export type Outcome = "hit" | "stopped" | "steered" | "slowed" | "unaffected";
+
+/** The drive from the first dropped obstacle onwards. */
+export interface Simulation {
+  frames: DrivenFrame[];
+  outcome: Outcome;
+  closest_m: number;
+  hit_frame: number | null;
   inference_ms: number;
 }
 
 export type ObstacleKind = "jaywalker" | "stalled_vehicle" | "cut_in" | "construction_cone";
 
-export interface CounterfactualObstacle {
+/** An obstacle fixed to the road, in world coordinates, from the moment it was dropped. */
+export interface PlacedObstacle {
   obstacle_id: string;
   kind: ObstacleKind;
   x: number;
   y: number;
-  vx?: number;
-  vy?: number;
-  yaw?: number;
-  length?: number;
-  width?: number;
-  height?: number;
+  from_frame: number;
 }
 
 export interface EvalReports {

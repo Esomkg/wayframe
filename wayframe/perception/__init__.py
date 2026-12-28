@@ -17,7 +17,6 @@ _MODULE_BY_NAME = {
     "voxel_downsample": "lidar",
     "generate_urban_scenes": "scenes",
     "get_scene": "scenes",
-    "list_scene_metadata": "scenes",
     "load_nuscenes_pcd_bin": "scenes",
 }
 

@@ -1,9 +1,10 @@
 import type {
-  CounterfactualObstacle,
   EvalReports,
-  FrameBundle,
+  PlacedObstacle,
+  Playback,
   SceneDetail,
   SceneMetadata,
+  Simulation,
 } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
@@ -28,24 +29,15 @@ export async function fetchSceneDetail(sceneId: string): Promise<SceneDetail> {
   return fetchJson<SceneDetail>(`/api/scenes/${sceneId}`);
 }
 
-export async function fetchSceneFrame(sceneId: string, frameIdx: number): Promise<FrameBundle> {
-  return fetchJson<FrameBundle>(`/api/scenes/${sceneId}/frames/${frameIdx}`);
+export async function fetchPlayback(sceneId: string): Promise<Playback> {
+  return fetchJson<Playback>(`/api/scenes/${sceneId}/playback`);
 }
 
-export async function postCounterfactual(
+export async function simulateObstacles(
   sceneId: string,
-  frameIdx: number,
-  obstacles: CounterfactualObstacle[]
-): Promise<{
-  injected_boxes: FrameBundle["tracked_boxes"];
-  tracked_boxes: FrameBundle["tracked_boxes"];
-  forecasts: FrameBundle["forecasts"];
-  baseline_plan: FrameBundle["plan"];
-  plan: FrameBundle["plan"];
-  candidates: FrameBundle["candidates"];
-  inference_ms: number;
-}> {
-  return fetchJson(`/api/scenes/${sceneId}/frames/${frameIdx}/counterfactual`, {
+  obstacles: PlacedObstacle[]
+): Promise<Simulation> {
+  return fetchJson<Simulation>(`/api/scenes/${sceneId}/simulate`, {
     method: "POST",
     body: JSON.stringify({ obstacles }),
   });
